@@ -10,8 +10,16 @@
 """
 
 from dataclasses import dataclass
+from datetime import date
 
 from models.portfolio import PlanProgress, PositionSummary
+from service.plan_goal import (
+    GOAL_ACCUMULATE,
+    GOAL_AVG_COST,
+    GOAL_RETURN_TARGET,
+    evaluate_avg_cost,
+    evaluate_return_target,
+)
 
 #: 账本事件类型
 BUY = "buy"
@@ -198,13 +206,24 @@ def realized_pnl_by_sale(sales: list[dict], lots: list[dict]) -> dict[int, float
     return walk_ledger(build_ledger(lots, sales)).realized_by_sale
 
 
-def compute_plan_progress(plan: dict, lots: list[dict]) -> PlanProgress:
+def compute_plan_progress(
+    plan: dict,
+    lots: list[dict],
+    *,
+    position: PositionSummary | None = None,
+    current_price: float | None = None,
+    daily_closes: list[float] | None = None,
+    today: date | None = None,
+) -> PlanProgress:
     """由买入批次推导购买计划的执行进度。
 
     `filled_tranches` 用「关联到该计划的批次数」定义 —— 每笔买入算一批。
     `progress_pct` 不做上限截断，超买时会大于 100，由展示层决定怎么呈现。
 
     卖出**不计入**计划进度：计划回答的是「买够了没有」，卖出不改变这个回答。
+
+    目标型计划（avg_cost / return_target）额外需要持仓与现价，缺任一项时
+    `goal` 保持 `None` —— 不能在没有行情的情况下编造补仓克数。
     """
     plan_id = int(plan["id"])
     filled = [lot for lot in lots if lot.get("plan_id") == plan_id]
@@ -214,6 +233,44 @@ def compute_plan_progress(plan: dict, lots: list[dict]) -> PlanProgress:
     invested = sum(_grams(lot) * _price(lot) for lot in filled)
     avg_cost = invested / filled_grams if filled_grams > 0 else 0.0
     progress_pct = filled_grams / target_grams * 100 if target_grams > 0 else 0.0
+
+    goal_type = str(plan.get("goal_type") or GOAL_ACCUMULATE)
+    target_avg_price = plan.get("target_avg_price")
+    target_return_pct = plan.get("target_return_pct")
+
+    goal = None
+    if goal_type != GOAL_ACCUMULATE and current_price and current_price > 0:
+        held_grams = position.total_grams if position is not None else 0.0
+        avg = position.avg_cost if position is not None else 0.0
+        if goal_type == GOAL_AVG_COST and target_avg_price:
+            budget = plan.get("budget")
+            budget_remaining = (
+                None if budget is None else max(float(budget) - invested, 0.0)
+            )
+            goal = evaluate_avg_cost(
+                held_grams=held_grams,
+                current_avg_cost=avg,
+                current_price=current_price,
+                target_avg_price=float(target_avg_price),
+                budget_remaining=budget_remaining,
+            )
+        elif goal_type == GOAL_RETURN_TARGET and target_return_pct is not None:
+            trigger = plan.get("trigger_policy") or {}
+            trigger_price = (
+                float(trigger["price"])
+                if trigger.get("type") == "price_below" and trigger.get("price")
+                else None
+            )
+            goal = evaluate_return_target(
+                held_grams=held_grams,
+                current_avg_cost=avg,
+                current_price=current_price,
+                target_return_pct=float(target_return_pct),
+                end_date=plan.get("end_date"),
+                today=today,
+                daily_closes=daily_closes,
+                trigger_price=trigger_price,
+            )
 
     return PlanProgress(
         plan_id=plan_id,
@@ -229,11 +286,17 @@ def compute_plan_progress(plan: dict, lots: list[dict]) -> PlanProgress:
         status=str(plan.get("status") or "active"),
         start_date=plan.get("start_date"),
         end_date=plan.get("end_date"),
+        goal_type=goal_type,
+        target_avg_price=None if target_avg_price is None else float(target_avg_price),
+        target_return_pct=(
+            None if target_return_pct is None else float(target_return_pct)
+        ),
+        goal=goal,
     )
 
 
-def summarize_plans(plans: list[dict], lots: list[dict]) -> list[PlanProgress]:
-    return [compute_plan_progress(plan, lots) for plan in plans]
+def summarize_plans(plans: list[dict], lots: list[dict], **kwargs) -> list[PlanProgress]:
+    return [compute_plan_progress(plan, lots, **kwargs) for plan in plans]
 
 
 def summarize_totals(positions: list[PositionSummary]) -> dict:

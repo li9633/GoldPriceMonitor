@@ -31,7 +31,11 @@ _LOT_COLUMNS = (
 )
 _PLAN_COLUMNS = (
     "symbol",
+    "goal_type",
     "target_grams",
+    "target_avg_price",
+    "target_return_pct",
+    "notify_daily",
     "budget",
     "tranches",
     "tranche_grams",
@@ -62,6 +66,10 @@ _LOT_DEFAULTS: dict[str, object] = {
     "is_opening": 0,
 }
 _PLAN_DEFAULTS: dict[str, object] = {
+    "goal_type": "accumulate",
+    "target_avg_price": None,
+    "target_return_pct": None,
+    "notify_daily": 1,
     "budget": None,
     "tranches": 1,
     "tranche_grams": None,
@@ -107,7 +115,11 @@ class PortfolioMapper(SQLiteMapper):
             c.execute("""CREATE TABLE IF NOT EXISTS purchase_plans (
                 id              INTEGER PRIMARY KEY AUTOINCREMENT,
                 symbol          TEXT    NOT NULL,
-                target_grams    REAL    NOT NULL,
+                goal_type       TEXT    NOT NULL DEFAULT 'accumulate',
+                target_grams    REAL    NOT NULL DEFAULT 0,
+                target_avg_price REAL   NULL,
+                target_return_pct REAL  NULL,
+                notify_daily    INTEGER NOT NULL DEFAULT 1,
                 budget          REAL    NULL,
                 tranches        INTEGER NOT NULL DEFAULT 1,
                 tranche_grams   REAL    NULL,
@@ -154,6 +166,19 @@ class PortfolioMapper(SQLiteMapper):
             c.execute(
                 "ALTER TABLE purchase_lots ADD COLUMN is_opening INTEGER NOT NULL DEFAULT 0"
             )
+
+        plan_columns = {
+            "goal_type": "TEXT NOT NULL DEFAULT 'accumulate'",
+            "target_avg_price": "REAL NULL",
+            "target_return_pct": "REAL NULL",
+            "notify_daily": "INTEGER NOT NULL DEFAULT 1",
+        }
+        existing_plans = {
+            row[1] for row in c.execute("PRAGMA table_info(purchase_plans)")
+        }
+        for name, ddl in plan_columns.items():
+            if name not in existing_plans:
+                c.execute(f"ALTER TABLE purchase_plans ADD COLUMN {name} {ddl}")
 
     # ==================== 买入批次 ====================
 
@@ -346,4 +371,6 @@ class PortfolioMapper(SQLiteMapper):
         except json.JSONDecodeError:
             logger.warning("计划 %s 的 trigger_policy 不是合法 JSON，已按空处理", data.get("id"))
             data["trigger_policy"] = {}
+        data["goal_type"] = str(data.get("goal_type") or "accumulate")
+        data["notify_daily"] = bool(data.get("notify_daily", 1))
         return data

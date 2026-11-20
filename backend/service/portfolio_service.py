@@ -7,6 +7,8 @@
 买入/卖出记录前先重走一遍账本，不通过就拒绝这次编辑。
 """
 
+from datetime import date
+
 from mapper.portfolio_mapper import PortfolioMapper
 from mapper.price_mapper import PriceMapper
 from models.portfolio import (
@@ -22,12 +24,13 @@ from models.portfolio import (
     SaleRecordUpdate,
 )
 from service.position import (
+    compute_plan_progress,
     compute_position,
     realized_pnl_by_sale,
-    summarize_plans,
     summarize_totals,
     validate_ledger,
 )
+from service.plan_goal import GOAL_RETURN_TARGET
 from utils.logger import get_logger
 
 logger = get_logger("PortfolioService")
@@ -262,10 +265,44 @@ class PortfolioService:
         ]
 
         plans = self.mapper.list_plans(symbol)
-        progress = summarize_plans(plans, lots)
+        progress = self._plan_progress(plans, lots, {p.symbol: p for p in positions})
 
         return PortfolioSummary(
             positions=positions,
             plans=progress,
             **summarize_totals(positions),
         )
+
+    def _plan_progress(self, plans, lots, positions_by_symbol) -> list:
+        """计划进度 + 目标型计划的实时评估。
+
+        目标价需要「当前持仓均价 + 现价」：均价取整个品种的持仓（摊薄针对的是
+        真实持仓，不是某一批），现价优先用已算好的持仓价，避免重复查询。
+        """
+        today = date.today()
+        closes_cache: dict[str, list[float]] = {}
+        result = []
+        for plan in plans:
+            sym = str(plan.get("symbol") or "")
+            position = positions_by_symbol.get(sym)
+            price = (
+                position.latest_price
+                if position is not None and position.latest_price
+                else self.price_mapper.get_latest_price(sym)
+            )
+            daily_closes = None
+            if plan.get("goal_type") == GOAL_RETURN_TARGET:
+                if sym not in closes_cache:
+                    closes_cache[sym] = self.price_mapper.get_daily_closes(sym)
+                daily_closes = closes_cache[sym]
+            result.append(
+                compute_plan_progress(
+                    plan,
+                    lots,
+                    position=position,
+                    current_price=price,
+                    daily_closes=daily_closes,
+                    today=today,
+                )
+            )
+        return result

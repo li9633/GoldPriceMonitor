@@ -6,6 +6,8 @@
 """
 
 from channels.base import KIND_DIGEST, NotificationData
+from service.position import compute_plan_progress, compute_position
+from service.plan_goal import GOAL_ACCUMULATE
 from service.triggers.base import (
     NotificationEvent,
     TickContext,
@@ -77,6 +79,7 @@ class DailyDigestTrigger(Trigger):
         )
         if position:
             fields.update(position)
+        fields.update(self._plan_fields(tick))
         if tick.valuation_note:
             fields["说明"] = tick.valuation_note
 
@@ -107,3 +110,57 @@ class DailyDigestTrigger(Trigger):
                 )
             ]
         )
+
+    def _plan_fields(self, tick: TickContext) -> dict[str, str]:
+        """目标型计划的状态行 —— WAIT 类状态只在这里出现，不单独推送。"""
+        list_plans = getattr(self.portfolio_mapper, "list_plans", None)
+        if list_plans is None or tick.market_price <= 0:
+            return {}
+        try:
+            plans = list_plans(tick.main_symbol)
+            lots = self.portfolio_mapper.list_lots(tick.main_symbol)
+            sales = self.portfolio_mapper.list_sales(tick.main_symbol)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"读取计划失败 symbol={tick.main_symbol}：{exc}", exc_info=exc)
+            return {}
+
+        active_goals = [
+            plan
+            for plan in plans
+            if str(plan.get("goal_type") or GOAL_ACCUMULATE) != GOAL_ACCUMULATE
+            and str(plan.get("status") or "active") == "active"
+            and bool(plan.get("notify_daily", True))
+        ]
+        if not active_goals:
+            return {}
+
+        position = compute_position(
+            tick.main_symbol, lots, latest_price=tick.market_price, sales=sales
+        )
+        daily_closes = None
+        if any(str(plan.get("goal_type")) == "return_target" for plan in active_goals):
+            get_closes = getattr(self.price_mapper, "get_daily_closes", None)
+            if get_closes is not None:
+                daily_closes = get_closes(tick.main_symbol)
+
+        fields: dict[str, str] = {}
+        for plan in active_goals[:3]:
+            progress = compute_plan_progress(
+                plan,
+                lots,
+                position=position,
+                current_price=tick.market_price,
+                daily_closes=daily_closes,
+                today=tick.at.date(),
+            )
+            if progress.goal and progress.goal.headline:
+                fields[f"进度 · {_plan_label(plan)}"] = progress.goal.headline
+        return fields
+
+
+def _plan_label(plan: dict) -> str:
+    if str(plan.get("goal_type")) == "avg_cost" and plan.get("target_avg_price"):
+        return f"摊薄到 ¥{float(plan['target_avg_price']):.0f}"
+    if str(plan.get("goal_type")) == "return_target" and plan.get("target_return_pct") is not None:
+        return f"收益目标 {float(plan['target_return_pct']):g}%"
+    return f"计划 #{plan.get('id')}"

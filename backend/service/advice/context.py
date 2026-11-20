@@ -12,6 +12,7 @@ from models.advice import AdvicePrefs
 from models.portfolio import PlanProgress, PositionSummary
 from service.advice.entry_strategy import EntryStrategyResult
 from service.advice.risk import RiskProfile, position_ratio_limit, resolve_risk
+from service.plan_goal import GOAL_ACCUMULATE
 from utils.time_utils import now
 
 
@@ -142,7 +143,25 @@ class PlanState:
         return self.progress.status == "active"
 
     @property
+    def goal(self):
+        """目标型计划的实时评估；accumulate 计划为 None"""
+        return self.progress.goal
+
+    @property
     def has_remaining(self) -> bool:
+        """还有没有「可做的事情」。
+
+        目标型计划不看克数：只要目标未达成（或还没算出来）就算进行中，
+        否则「摊薄到 800」这类计划会因为 target_grams=0 被误判成已完成。
+        """
+        if self.progress.goal_type != GOAL_ACCUMULATE:
+            goal = self.progress.goal
+            if goal is None:
+                return True
+            if goal.status in ("done", "expired"):
+                # 收益目标已达成时仍要提示止盈；摊薄目标达成后交还给常规建议
+                return goal.action == "TAKE_PROFIT"
+            return True
         return self.progress.remaining_grams > 0
 
     def due_by_interval(self) -> bool:
@@ -225,9 +244,23 @@ class AdviceContext:
 
     @property
     def active_plan(self) -> PlanState | None:
-        """有待买份额、且处于启用状态的计划（多个时取最早创建的那个）"""
+        """当前最该给出结论的那个计划。
+
+        多个计划并存时，先把「现在就能执行」的挑出来（补仓到点 / 可以止盈），
+        否则一个还在等待的计划会把另一个已到点的计划挡在后面。
+        """
         candidates = [p for p in self.plans if p.is_active and p.has_remaining]
-        return candidates[0] if candidates else None
+        if not candidates:
+            return None
+        actionable = [
+            p
+            for p in candidates
+            if p.goal is not None
+            and (p.goal.status == "actionable" or p.goal.action == "TAKE_PROFIT")
+        ]
+        if actionable:
+            return min(actionable, key=lambda p: p.progress.plan_id)
+        return candidates[0]
 
     @property
     def prefs_configured(self) -> bool:

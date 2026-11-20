@@ -51,14 +51,18 @@ class FakePriceMapper:
 
 
 class FakePortfolioMapper:
-    def __init__(self, lots=None):
+    def __init__(self, lots=None, plans=None):
         self._lots = lots or []
+        self._plans = plans or []
 
     def list_lots(self, symbol):
         return self._lots
 
     def list_sales(self, symbol):
         return []
+
+    def list_plans(self, symbol=None):
+        return self._plans
 
 
 HOLIDAY_LOT = [
@@ -227,12 +231,12 @@ def test_volatility_disabled_or_silent() -> None:
 # ==================== DailyDigestTrigger ====================
 
 
-def make_digest_trigger(config=None, lots=None, series=None):
+def make_digest_trigger(config=None, lots=None, series=None, plans=None):
     settings = FakeSettings(config)
     price_mapper = FakePriceMapper(
         series or [(WED_20 - datetime.timedelta(hours=24), 890.0), (WED_20, 902.0)]
     )
-    portfolio = FakePortfolioMapper(lots or HOLIDAY_LOT)
+    portfolio = FakePortfolioMapper(lots or HOLIDAY_LOT, plans)
     return DailyDigestTrigger(settings, price_mapper, portfolio)
 
 
@@ -256,6 +260,41 @@ def test_digest_emits_once_per_day_with_position() -> None:
     assert ev.notification.alert_level == "info"
     # 同日第二条不发
     assert trigger.evaluate(normal_tick(at=WED_20 + datetime.timedelta(minutes=10))).events == []
+
+
+def test_digest_includes_goal_plan_progress() -> None:
+    lots = [
+        {
+            "id": 1,
+            "symbol": "gds_AUTD",
+            "grams": 10.0,
+            "price_per_gram": 991.0,
+            "trade_date": "2026-01-10",
+            "is_opening": 0,
+        }
+    ]
+    plans = [
+        {
+            "id": 7,
+            "symbol": "gds_AUTD",
+            "goal_type": "avg_cost",
+            "target_grams": 0,
+            "target_avg_price": 800.0,
+            "target_return_pct": None,
+            "budget": 100000.0,
+            "tranches": 1,
+            "status": "active",
+            "notify_daily": 1,
+            "trigger_policy": {},
+        }
+    ]
+    trigger = make_digest_trigger(lots=lots, plans=plans)
+    outcome = trigger.evaluate(normal_tick())
+    assert len(outcome.events) == 1
+    fields = outcome.events[0].notification.fields
+    plan_fields = {key: value for key, value in fields.items() if key.startswith("进度 ·")}
+    assert plan_fields, "目标型计划应出现在每日摘要里"
+    assert any("摊薄到 ¥800" in value for value in plan_fields.values())
 
 
 def test_digest_silent_and_normal_paths() -> None:

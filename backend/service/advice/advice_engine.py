@@ -335,7 +335,14 @@ class AdviceEngine:
         position = compute_position(
             symbol, lots, latest_price=current_price, sales=sales
         )
-        progress = summarize_plans(plans_raw, lots)
+        progress = summarize_plans(
+            plans_raw,
+            lots,
+            position=position,
+            current_price=current_price,
+            daily_closes=self._plan_daily_closes(symbol, plans_raw),
+            today=_today(),
+        )
         plan_states = build_plan_states(plans_raw, progress, lots, _today())
 
         entry_strategy = None
@@ -360,6 +367,14 @@ class AdviceEngine:
             subject_lot=subject_lot,
             review_horizon=review_horizon,
         )
+
+    def _plan_daily_closes(
+        self, symbol: str, plans: list[dict]
+    ) -> list[float] | None:
+        """收益目标计划需要日线序列做历史概率；其它计划不必多查一次"""
+        if not any(p.get("goal_type") == "return_target" for p in plans):
+            return None
+        return self.price_mapper.get_daily_closes(symbol)
 
     def now(
         self, symbol: str | None = None, use_llm: bool | None = None

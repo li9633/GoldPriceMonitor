@@ -327,6 +327,21 @@ def _plan_signals(ctx: AdviceContext) -> list[Signal]:
             )
             continue
 
+        if progress.goal_type != "accumulate":
+            goal = progress.goal
+            signals.append(
+                _signal(
+                    "plan_goal",
+                    SignalCategory.PLAN,
+                    f"{prefix} {goal.headline}" if goal else f"{prefix} 目标计划进行中",
+                    "notice" if goal and goal.status == "actionable" else "info",
+                    plan_id=progress.plan_id,
+                    goal_type=progress.goal_type,
+                    goal_status=goal.status if goal else None,
+                )
+            )
+            continue
+
         if not state.has_remaining:
             signals.append(
                 _signal(

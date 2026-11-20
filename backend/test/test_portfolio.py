@@ -23,6 +23,10 @@ from models.portfolio import (
     PurchasePlanCreate,
 )
 from service.portfolio_service import PortfolioService
+from service.plan_goal import (
+    evaluate_avg_cost,
+    historical_achieve_probability,
+)
 from service.position import (
     compute_plan_progress,
     compute_position,
@@ -177,6 +181,100 @@ def test_plan_progress_ignores_unlinked_lots() -> None:
     progress = compute_plan_progress(plan, lots)
     assert progress.filled_grams == 20
     assert progress.filled_tranches == 1
+
+
+# ==================== 2.1 目标型计划 ====================
+
+
+def test_avg_cost_goal_required_grams_and_capital() -> None:
+    """10g @991 摊薄到 800：现价 764 → 需补 53.06g / 约 ¥40,534"""
+    goal = evaluate_avg_cost(
+        held_grams=10.0,
+        current_avg_cost=991.0,
+        current_price=764.0,
+        target_avg_price=800.0,
+    )
+    assert goal.status == "actionable"
+    assert goal.action == "BUY_PARTIAL"
+    assert approx(goal.required_grams, 53.0556, 0.01)
+    assert approx(goal.required_capital, 40534.44, 1.0)
+    assert "800" in goal.headline
+
+
+def test_avg_cost_goal_waits_above_target() -> None:
+    goal = evaluate_avg_cost(
+        held_grams=10.0,
+        current_avg_cost=991.0,
+        current_price=810.0,
+        target_avg_price=800.0,
+    )
+    assert goal.status == "waiting"
+    assert goal.action == "WAIT"
+    assert goal.required_grams is None
+
+
+def test_avg_cost_goal_with_limited_budget() -> None:
+    """预算不够时不拒绝执行，而是给出「这些钱最多能摊到多少」"""
+    goal = evaluate_avg_cost(
+        held_grams=10.0,
+        current_avg_cost=991.0,
+        current_price=764.0,
+        target_avg_price=800.0,
+        budget_remaining=20000.0,
+    )
+    assert goal.status == "actionable"
+    assert goal.budget_shortfall is not None and goal.budget_shortfall > 0
+    assert approx(goal.required_capital, 20000.0)
+    assert approx(goal.required_grams, 26.178, 0.01)
+    assert goal.achievable_avg_price is not None and goal.achievable_avg_price > 800.0
+    assert "预算" in goal.headline
+
+
+def test_avg_cost_goal_without_position() -> None:
+    goal = evaluate_avg_cost(
+        held_grams=0.0,
+        current_avg_cost=0.0,
+        current_price=764.0,
+        target_avg_price=800.0,
+    )
+    assert goal.status == "no_position"
+
+
+def test_plan_progress_attaches_goal() -> None:
+    plan = {
+        "id": 1,
+        "symbol": "gds_AUTD",
+        "goal_type": "avg_cost",
+        "target_grams": 0,
+        "target_avg_price": 800.0,
+        "budget": 20000.0,
+        "tranches": 1,
+        "status": "active",
+    }
+    lots = [lot(10, 991.0)]
+    position = compute_position("gds_AUTD", lots, 764.0)
+    progress = compute_plan_progress(
+        plan, lots, position=position, current_price=764.0
+    )
+    assert progress.goal_type == "avg_cost"
+    assert progress.goal is not None
+    assert progress.goal.status == "actionable"
+    assert progress.goal.budget_shortfall is not None
+
+
+def test_historical_probability_counts_hits() -> None:
+    """40 天日线、5 天窗口 → 35 个样本；只有最后一个窗口能碰到 110"""
+    closes = [100.0] * 39 + [110.0]
+    probability, samples = historical_achieve_probability(closes, 5, 5.0)
+    assert samples == 35
+    assert probability is not None
+    assert approx(probability, 2.9, 0.01)
+
+
+def test_historical_probability_needs_enough_samples() -> None:
+    probability, samples = historical_achieve_probability([100.0] * 10, 5, 5.0)
+    assert samples == 5
+    assert probability is None, "样本太少时不能给出概率"
 
 
 # ==================== 3. 合计 ====================

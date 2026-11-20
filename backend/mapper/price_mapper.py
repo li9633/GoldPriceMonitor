@@ -405,6 +405,44 @@ class PriceMapper(SQLiteMapper):
             row = c.fetchone()
             return row[0] if row else None
 
+    def get_latest_record(self, symbol: str) -> tuple[float, datetime] | None:
+        """最新一条价格及时间（不限时间窗口）—— 记账弹窗的「当前价」用"""
+        with self._session() as conn:
+            row = conn.execute(
+                "SELECT price, timestamp FROM prices WHERE symbol = ? "
+                "ORDER BY timestamp DESC LIMIT 1",
+                (symbol,),
+            ).fetchone()
+        return (row[0], from_timestamp(row[1])) if row else None
+
+    def get_last_record_in_range(
+        self, symbol: str, lo: int, hi: int
+    ) -> tuple[float, datetime] | None:
+        """区间内最后一条价格及时间 —— 补录历史交易时取「当日价」"""
+        with self._session() as conn:
+            row = conn.execute(
+                "SELECT price, timestamp FROM prices "
+                "WHERE symbol = ? AND timestamp BETWEEN ? AND ? "
+                "ORDER BY timestamp DESC LIMIT 1",
+                (symbol, lo, hi),
+            ).fetchone()
+        return (row[0], from_timestamp(row[1])) if row else None
+
+    def get_daily_closes(self, symbol: str, days: int = 400) -> list[float]:
+        """近 N 天的日线收盘（日均价），按时间正序。
+
+        收益目标计划的历史概率用它做窗口统计 —— 走日线表，几百行即可，
+        不必扫原始 tick。
+        """
+        cutoff = _day_bucket((now() - timedelta(days=days)).timestamp())
+        with self._session() as conn:
+            rows = conn.execute(
+                "SELECT price_sum / sample_count AS avg_price FROM prices_daily "
+                "WHERE symbol = ? AND day >= ? ORDER BY day",
+                (symbol, cutoff),
+            ).fetchall()
+        return [float(row[0]) for row in rows if row[0] is not None]
+
     def get_price_near(self, symbol: str, timestamp: int) -> float | None:
         """取「目标时刻当时」的价格。
 

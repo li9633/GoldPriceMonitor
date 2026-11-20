@@ -14,7 +14,7 @@
 
 from datetime import datetime
 
-from pydantic import BaseModel, Field, computed_field, field_validator
+from pydantic import BaseModel, Field, computed_field, field_validator, model_validator
 
 
 def _validate_trade_date(value: str) -> str:
@@ -95,10 +95,31 @@ class PurchaseLotResponse(PurchaseLotBase):
 
 
 class PurchasePlanBase(BaseModel):
-    """购买计划基础字段"""
+    """购买计划基础字段
+
+    `goal_type` 决定计划回答的问题：
+
+    - `accumulate`：按批次买够 `target_grams`（原有行为）；
+    - `avg_cost`：把持仓均价摊薄到 `target_avg_price`，缺多少克由系统算；
+    - `return_target`：持仓达到 `target_return_pct` 的收益（目标价 = 均价 × (1+r)）。
+    """
 
     symbol: str = Field(..., min_length=1, description="品种代码")
-    target_grams: float = Field(..., gt=0, description="计划买入总克数")
+    goal_type: str = Field(
+        default="accumulate", description="目标类型：accumulate / avg_cost / return_target"
+    )
+    target_grams: float = Field(
+        default=0.0, ge=0, description="计划买入总克数（accumulate 计划必填）"
+    )
+    target_avg_price: float | None = Field(
+        default=None, gt=0, description="目标持仓均价（avg_cost 计划必填）"
+    )
+    target_return_pct: float | None = Field(
+        default=None, gt=-100, description="目标收益率 %（return_target 计划必填）"
+    )
+    notify_daily: bool = Field(
+        default=True, description="是否把该计划的状态写进每日摘要"
+    )
     budget: float | None = Field(default=None, ge=0, description="计划预算（可选）")
     tranches: int = Field(default=1, ge=1, description="计划分几批，1 表示一次性")
     tranche_grams: float | None = Field(
@@ -128,6 +149,25 @@ class PurchasePlanBase(BaseModel):
             raise ValueError(f"状态必须是 {sorted(allowed)} 之一")
         return value
 
+    @field_validator("goal_type")
+    @classmethod
+    def check_goal_type(cls, value: str) -> str:
+        allowed = {"accumulate", "avg_cost", "return_target"}
+        if value not in allowed:
+            raise ValueError(f"目标类型必须是 {sorted(allowed)} 之一")
+        return value
+
+    @model_validator(mode="after")
+    def check_goal_fields(self) -> "PurchasePlanBase":
+        """目标类型决定哪些字段必填 —— 缺字段的计划算不出可执行建议"""
+        if self.goal_type == "accumulate" and self.target_grams <= 0:
+            raise ValueError("定投计划需要填写目标克数")
+        if self.goal_type == "avg_cost" and not self.target_avg_price:
+            raise ValueError("摊薄成本计划需要填写目标均价")
+        if self.goal_type == "return_target" and self.target_return_pct is None:
+            raise ValueError("收益目标计划需要填写目标收益率")
+        return self
+
 
 class PurchasePlanCreate(PurchasePlanBase):
     """创建购买计划 — POST 请求体"""
@@ -137,7 +177,11 @@ class PurchasePlanUpdate(BaseModel):
     """更新购买计划 — PUT 请求体，全部字段可选"""
 
     symbol: str | None = Field(default=None, min_length=1)
+    goal_type: str | None = None
     target_grams: float | None = Field(default=None, gt=0)
+    target_avg_price: float | None = Field(default=None, gt=0)
+    target_return_pct: float | None = Field(default=None, gt=-100)
+    notify_daily: bool | None = None
     budget: float | None = Field(default=None, ge=0)
     tranches: int | None = Field(default=None, ge=1)
     tranche_grams: float | None = Field(default=None, gt=0)
@@ -159,6 +203,16 @@ class PurchasePlanUpdate(BaseModel):
         allowed = {"active", "paused", "done", "cancelled"}
         if value not in allowed:
             raise ValueError(f"状态必须是 {sorted(allowed)} 之一")
+        return value
+
+    @field_validator("goal_type")
+    @classmethod
+    def check_goal_type(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        allowed = {"accumulate", "avg_cost", "return_target"}
+        if value not in allowed:
+            raise ValueError(f"目标类型必须是 {sorted(allowed)} 之一")
         return value
 
 
@@ -257,12 +311,44 @@ class PositionSummary(BaseModel):
     sale_fee: float = Field(default=0.0, description="累计卖出手续费（只记录）")
 
 
+class PlanGoal(BaseModel):
+    """目标型计划的实时评估 —— 由现价、持仓与历史行情推导，不落库。
+
+    `headline` 是给用户看的一整句话（数字已算好），策略与通知直接复用它。
+    """
+
+    goal_type: str
+    status: str = Field(
+        default="waiting",
+        description="waiting / actionable / done / no_position / expired",
+    )
+    action: str = Field(default="WAIT", description="WAIT / BUY_PARTIAL / HOLD / ADD / TAKE_PROFIT")
+    headline: str = ""
+    # ---- avg_cost ----
+    target_avg_price: float | None = None
+    required_grams: float | None = None
+    required_capital: float | None = None
+    achievable_avg_price: float | None = None
+    budget_shortfall: float | None = None
+    # ---- return_target ----
+    target_return_pct: float | None = None
+    target_price: float | None = None
+    current_return_pct: float | None = None
+    required_rise_pct: float | None = None
+    days_left: int | None = None
+    probability_pct: float | None = Field(
+        default=None, description="历史同类窗口达标占比(%)；样本不足时为 None"
+    )
+    probability_samples: int = 0
+    trigger_price: float | None = Field(default=None, description="可选的补仓触发价")
+
+
 class PlanProgress(BaseModel):
     """购买计划的执行进度 — 由买入批次实时推导"""
 
     plan_id: int
     symbol: str
-    target_grams: float
+    target_grams: float = Field(default=0.0)
     filled_grams: float = Field(default=0.0, description="已买入克数")
     remaining_grams: float = Field(default=0.0, description="剩余待买克数")
     progress_pct: float = Field(default=0.0, description="完成比例(%)")
@@ -273,6 +359,12 @@ class PlanProgress(BaseModel):
     status: str
     start_date: str | None = None
     end_date: str | None = None
+    goal_type: str = Field(default="accumulate", description="目标类型")
+    target_avg_price: float | None = None
+    target_return_pct: float | None = None
+    goal: PlanGoal | None = Field(
+        default=None, description="目标型计划的实时评估（accumulate 计划为 None）"
+    )
 
 
 class PortfolioSummary(BaseModel):

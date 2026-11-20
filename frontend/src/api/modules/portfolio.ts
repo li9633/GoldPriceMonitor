@@ -2,6 +2,30 @@ import request from '@/api/request'
 
 export type PlanStatus = 'active' | 'paused' | 'done' | 'cancelled'
 
+/** 计划目标类型：定投买够 / 摊薄成本 / 收益目标 */
+export type PlanGoalType = 'accumulate' | 'avg_cost' | 'return_target'
+
+export interface PlanGoal {
+  goal_type: PlanGoalType
+  status: 'waiting' | 'actionable' | 'done' | 'no_position' | 'expired'
+  action: 'WAIT' | 'BUY_PARTIAL' | 'HOLD' | 'ADD' | 'TAKE_PROFIT'
+  /** 后端算好的一整句结论，数字已包含 */
+  headline: string
+  target_avg_price: number | null
+  required_grams: number | null
+  required_capital: number | null
+  achievable_avg_price: number | null
+  budget_shortfall: number | null
+  target_return_pct: number | null
+  target_price: number | null
+  current_return_pct: number | null
+  required_rise_pct: number | null
+  days_left: number | null
+  probability_pct: number | null
+  probability_samples: number
+  trigger_price: number | null
+}
+
 export interface PurchaseLot {
   id: number
   symbol: string
@@ -64,7 +88,11 @@ export type SaleRecordUpdate = Partial<SaleRecordPayload>
 export interface PurchasePlan {
   id: number
   symbol: string
+  goal_type: PlanGoalType
   target_grams: number
+  target_avg_price: number | null
+  target_return_pct: number | null
+  notify_daily: boolean
   budget: number | null
   tranches: number
   tranche_grams: number | null
@@ -78,7 +106,11 @@ export interface PurchasePlan {
 
 export interface PurchasePlanPayload {
   symbol: string
-  target_grams: number
+  goal_type?: PlanGoalType
+  target_grams?: number
+  target_avg_price?: number | null
+  target_return_pct?: number | null
+  notify_daily?: boolean
   budget?: number | null
   tranches?: number
   tranche_grams?: number | null
@@ -123,6 +155,11 @@ export interface PlanProgress {
   status: PlanStatus
   start_date: string | null
   end_date: string | null
+  goal_type: PlanGoalType
+  target_avg_price: number | null
+  target_return_pct: number | null
+  /** 目标型计划的实时结论；定投计划为 null */
+  goal: PlanGoal | null
 }
 
 export interface PortfolioSummary {

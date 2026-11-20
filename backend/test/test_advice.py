@@ -111,11 +111,17 @@ def plan_raw(
     tranches: int = 4,
     status: str = "active",
     trigger_policy: dict | None = None,
+    goal_type: str = "accumulate",
+    target_avg_price: float | None = None,
+    target_return_pct: float | None = None,
 ) -> dict:
     return {
         "id": plan_id,
         "symbol": "gds_AUTD",
+        "goal_type": goal_type,
         "target_grams": target_grams,
+        "target_avg_price": target_avg_price,
+        "target_return_pct": target_return_pct,
         "tranches": tranches,
         "status": status,
         "trigger_policy": trigger_policy or {},
@@ -134,7 +140,9 @@ def make_context(
     lots = list(lots or [])
     plans = list(plans or [])
     position = compute_position("gds_AUTD", lots, latest_price=price)
-    progress = summarize_plans(plans, lots)
+    progress = summarize_plans(
+        plans, lots, position=position, current_price=price, today=DAY
+    )
     return AdviceContext(
         symbol="gds_AUTD",
         symbol_name="黄金T+D",
@@ -398,6 +406,49 @@ def test_plan_execution_respects_remaining_grams() -> None:
     draft = build_advice(ctx, signal_rules.evaluate(ctx))
     assert draft.action is AdviceAction.BUY_PARTIAL
     assert draft.target_grams == 5.0, "只剩 5g，不应按每批 7.5g 建议"
+
+
+# ==================== 目标型计划（摊薄 / 收益目标） ====================
+
+
+def test_avg_cost_plan_computes_required_grams() -> None:
+    """10g @991 摊薄到 800：现价 764 时需补 53.06g"""
+    raw = plan_raw(
+        target_grams=0.0, goal_type="avg_cost", target_avg_price=800.0
+    )
+    ctx = make_context(
+        price=764.0, plans=[raw], lots=[lot(10, 991.0, plan_id=1)]
+    )
+    draft = build_advice(ctx, signal_rules.evaluate(ctx))
+    assert draft.kind is AdviceKind.PLAN_EXECUTION
+    assert draft.action is AdviceAction.BUY_PARTIAL
+    assert draft.target_grams is not None
+    assert abs(draft.target_grams - 53.0556) < 0.01
+    assert "800" in draft.rationale and "764" in draft.rationale
+
+
+def test_avg_cost_plan_waits_above_target() -> None:
+    raw = plan_raw(
+        target_grams=0.0, goal_type="avg_cost", target_avg_price=800.0
+    )
+    ctx = make_context(
+        price=810.0, plans=[raw], lots=[lot(10, 991.0, plan_id=1)]
+    )
+    draft = build_advice(ctx, signal_rules.evaluate(ctx))
+    assert draft.action is AdviceAction.WAIT
+
+
+def test_return_target_plan_takes_profit() -> None:
+    raw = plan_raw(
+        target_grams=0.0, goal_type="return_target", target_return_pct=5.0
+    )
+    ctx = make_context(
+        price=1050.0, plans=[raw], lots=[lot(10, 1000.0, plan_id=1)]
+    )
+    draft = build_advice(ctx, signal_rules.evaluate(ctx))
+    assert draft.action is AdviceAction.TAKE_PROFIT
+    assert draft.target_grams == 10.0
+    assert "止盈" in draft.rationale
 
 
 def test_pre_purchase_at_long_term_low() -> None:
