@@ -37,6 +37,10 @@ class AdviceAdvisor:
 - 用中文，语气平实，不要营销腔，不要写「必涨」「稳赚」这类话
 - 不超过 {RATIONALE_MAX_CHARS} 字
 - 必须提及系统给出的关键数字（现价、成本价、浮盈亏、建议克数等）
+- 涉及买入或补仓时，必须写清「这次买多少克、约多少钱」；配置了可用现金时，
+  还要说明这笔钱占可用现金的比例，**禁止建议超过可用现金的金额**；
+  现金不够一个批次时，明确说先买多少、剩余部分等什么条件再补
+- 没有配置可用现金时，不要编造金额，只使用系统给出的数字
 - 如果建议是观望或持有，要说清楚在等什么条件
 
 按以下 JSON 格式回复（不要包含其他内容）：
@@ -50,11 +54,17 @@ class AdviceAdvisor:
             "这是一条**复盘**：必须保留「回访你在 <日期> 买入的 <克数>」这一指代，"
             "并说明这一笔自己的浮动盈亏；不要让读者以为这是一条全新的买卖建议。"
         ),
-        AdviceKind.PLAN_EXECUTION: "这是**计划执行**：说清这一批该不该按既定计划买入。",
+        AdviceKind.PLAN_EXECUTION: (
+            "这是**计划执行**：说清这一批该不该按既定计划买入；必须复述本次克数与"
+            "金额，若计划所需资金超过可用现金，要指出差额并说明按现金能执行到哪一步。"
+        ),
         AdviceKind.POST_PURCHASE: (
             "这是**持仓建议**：围绕成本价与浮盈亏，说明该持有、补仓还是止盈止损。"
         ),
-        AdviceKind.PRE_PURCHASE: "这是**买入建议**：说清现在是不是合适的买入时机、为什么。",
+        AdviceKind.PRE_PURCHASE: (
+            "这是**买入建议**：说清现在是不是合适的买入时机、为什么；必须给出本次"
+            "具体买多少克、约多少钱，并按可用现金说明这笔钱的占比或上限。"
+        ),
     }
 
     def __init__(self, ai_service: AIAnalysisService | None = None) -> None:
@@ -167,6 +177,31 @@ class AdviceAdvisor:
                 f"（目标上限 {ctx.position_ratio_limit:.0f}%）"
             )
 
+        lines.append("")
+        lines.append("【资金与本次额度】")
+        total = ctx.prefs.total_investable
+        cash = ctx.available_cash
+        lines.append(
+            f"- 计划买入总资金：{'¥{:,.0f}'.format(total) if total > 0 else '未设置'}"
+        )
+        lines.append(
+            f"- 当前可用现金：{'¥{:,.0f}'.format(cash) if cash > 0 else '未设置'}"
+        )
+        if draft.target_grams:
+            capital = draft.target_grams * ind.current_price
+            amount_line = f"- 本次建议金额：约 ¥{capital:,.0f}"
+            share = ctx.cash_share_pct(capital)
+            if share is not None:
+                amount_line += f"（占可用现金 {share:.0f}%）"
+            lines.append(amount_line)
+            if cash > 0 and capital >= cash - 0.01:
+                lines.append("- 本次建议已用满当前可用现金，不得建议更大的金额")
+        if ctx.entry_strategy is not None and ctx.entry_strategy.sufficient_data:
+            lines.append(
+                f"- 建仓方式建议：分 {ctx.entry_strategy.recommended_tranches} 批"
+                "（历史回测，不是预测）"
+            )
+
         if ctx.plans:
             lines.append("")
             lines.append("【购买计划】")
@@ -177,6 +212,8 @@ class AdviceAdvisor:
                     f"{progress.target_grams}g（{progress.progress_pct:.0f}%），"
                     f"分 {progress.tranches} 批"
                 )
+                if progress.goal is not None:
+                    lines.append(f"  - 目标结论：{progress.goal.headline}")
 
         lines.append("")
         lines.append("【命中信号】")

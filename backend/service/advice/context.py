@@ -263,9 +263,24 @@ class AdviceContext:
         return candidates[0]
 
     @property
+    def available_cash(self) -> float:
+        """当前可动用现金；0 表示未配置"""
+        return self.prefs.available_cash
+
+    def cash_share_pct(self, capital: float) -> float | None:
+        """一笔金额占可用现金的比例；未配置现金时返回 None"""
+        if self.prefs.available_cash <= 0:
+            return None
+        return capital / self.prefs.available_cash * 100
+
+    @property
     def prefs_configured(self) -> bool:
-        """是否配了总资金或目标克数 —— 决定建议能否给出「买多少克」"""
-        return self.prefs.total_investable > 0 or self.prefs.target_grams > 0
+        """是否配了总资金、目标克数或可用现金 —— 决定建议能否给出「买多少克」"""
+        return (
+            self.prefs.total_investable > 0
+            or self.prefs.target_grams > 0
+            or self.prefs.available_cash > 0
+        )
 
     def position_ratio_pct(self) -> float | None:
         """持仓市值占总可投资金的比例"""

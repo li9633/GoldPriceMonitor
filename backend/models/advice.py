@@ -92,6 +92,11 @@ class AdvicePrefs(BaseModel):
     total_investable: float = Field(
         default=0.0, ge=0, description="计划用于买金的总资金（0 表示未设置）"
     )
+    available_cash: float = Field(
+        default=0.0,
+        ge=0,
+        description="当前可动用的现金（0 表示未设置）；用作单次买入金额的硬上限",
+    )
     target_grams: float = Field(
         default=0.0, ge=0, description="目标持仓克数（0 表示未设置）"
     )

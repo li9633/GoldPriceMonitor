@@ -71,6 +71,8 @@ export interface AdviceReviewStats {
 export interface AdviceConfig {
   enabled: boolean
   total_investable: number
+  /** 当前可动用现金，作为单次买入金额的硬上限；0 表示未设置 */
+  available_cash: number
   target_grams: number
   target_position_ratio: number
   risk_level: string

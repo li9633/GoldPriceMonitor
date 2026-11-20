@@ -485,6 +485,31 @@ def test_pre_purchase_splits_when_volatile() -> None:
     assert "1/3" in draft.rationale
 
 
+def test_available_cash_caps_batch_amount() -> None:
+    """目标 60g、现金 1 万：高波动本批要买 20g（约 1.8 万），只能按现金封顶"""
+    ctx = make_context(
+        ind=indicators(volatility_pct=2.0, range_position_24h=0.9),
+        prefs=AdvicePrefs(target_grams=60.0, available_cash=10000.0),
+    )
+    draft = build_advice(ctx, signal_rules.evaluate(ctx))
+    assert draft.action is AdviceAction.BUY_PARTIAL
+    assert draft.target_grams == 11.1111
+    assert "占可用现金 100%" in draft.rationale
+    assert "上限" in draft.rationale
+
+
+def test_available_cash_alone_gives_concrete_grams() -> None:
+    """只配了可用现金，也要能给出具体克数与金额"""
+    ctx = make_context(
+        ind=indicators(pct_from_3m_low=0.2, min_3m=898.0),
+        prefs=AdvicePrefs(available_cash=9000.0),
+    )
+    draft = build_advice(ctx, signal_rules.evaluate(ctx))
+    assert draft.action is AdviceAction.BUY_NOW
+    assert draft.target_grams == 10.0
+    assert "¥9,000" in draft.rationale
+
+
 def test_pre_purchase_avoids_chasing_rally() -> None:
     """已远离长期低点、又在区间上沿上涨 → 不建议追高"""
     ctx = make_context(

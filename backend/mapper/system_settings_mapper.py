@@ -172,6 +172,7 @@ class SystemSettingsMapper(SQLiteMapper):
             id INTEGER PRIMARY KEY CHECK (id = 1),
             enabled INTEGER DEFAULT 1,
             total_investable REAL DEFAULT 0,
+            available_cash REAL DEFAULT 0,
             target_grams REAL DEFAULT 0,
             target_position_ratio REAL DEFAULT 0,
             risk_level TEXT DEFAULT 'balanced',
@@ -294,6 +295,7 @@ class SystemSettingsMapper(SQLiteMapper):
     def _migrate_advice_config(self, conn: sqlite3.Connection | None = None) -> None:
         """触发器配置列（通知阶段 D）：已有库补列，不动已有值"""
         new_columns = {
+            "available_cash": "REAL DEFAULT 0",
             "volatility_enabled": "INTEGER DEFAULT 1",
             "volatility_trigger_pct": "REAL DEFAULT 1.0",
             "volatility_critical_pct": "REAL DEFAULT 2.5",

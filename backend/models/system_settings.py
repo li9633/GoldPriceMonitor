@@ -141,6 +141,7 @@ class AdviceConfigModel(BaseModel):
 
     enabled: bool = True
     total_investable: float = 0.0
+    available_cash: float = 0.0
     target_grams: float = 0.0
     target_position_ratio: float = 0.0
     risk_level: str = "balanced"

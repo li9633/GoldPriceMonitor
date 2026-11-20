@@ -76,6 +76,7 @@ class AdviceEngine:
         alert_config = self.settings.get_alert_config() or {}
         return AdvicePrefs(
             total_investable=float(config.get("total_investable") or 0.0),
+            available_cash=float(config.get("available_cash") or 0.0),
             target_grams=float(config.get("target_grams") or 0.0),
             target_position_ratio=float(config.get("target_position_ratio") or 0.0),
             risk_level=str(config.get("risk_level") or "balanced"),

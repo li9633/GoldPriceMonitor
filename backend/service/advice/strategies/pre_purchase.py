@@ -10,6 +10,7 @@ from service.advice.context import AdviceContext
 from service.advice.signals import has
 from service.advice.strategies.common import (
     DraftBase,
+    amount_hint,
     confidence_from,
     market_context_text,
     price_band_around,
@@ -96,12 +97,15 @@ def build(ctx: AdviceContext, signals: list[Signal]) -> AdviceDraft:
         suffix = f"，{'、'.join(reasons)}" if reasons else ""
         if batch:
             amount_text = (
-                f"建议先买约 {batch}g（约 1/{tranches} 额度），"
+                f"建议先买约 {amount_hint(ctx, batch)}（约 1/{tranches} 额度），"
                 "剩余额度按同样节奏分批补入"
             )
+            cash = ctx.available_cash
+            if cash > 0 and batch * ctx.current_price >= cash - 0.01:
+                amount_text += f"；这已是当前可用现金 ¥{cash:,.0f} 的上限，有回款后再补下一批"
         else:
             amount_text = (
-                f"建议分 {tranches} 批逐步建仓；未配置目标克数/总资金，"
+                f"建议分 {tranches} 批逐步建仓；未配置目标克数/总资金/可用现金，"
                 "因此给不出具体数量"
             )
         return AdviceDraft(
@@ -122,10 +126,10 @@ def build(ctx: AdviceContext, signals: list[Signal]) -> AdviceDraft:
         position_text = "位置与趋势均无异常"
     if method_reason:
         position_text = f"{position_text}；{method_reason}"
-    amount_text = f"建议买入约 {grams}g" if grams else "建议买入"
+    amount_text = f"建议买入约 {amount_hint(ctx, grams)}" if grams else "建议买入"
     rationale = (
         f"{market_context_text(ctx)}。{position_text}，{amount_text}"
-        + ("。" if grams else "；未配置目标克数/总资金，因此只给方向、不给数量。")
+        + ("。" if grams else "；未配置目标克数/总资金/可用现金，因此只给方向、不给数量。")
     )
     return AdviceDraft(
         action=AdviceAction.BUY_NOW,

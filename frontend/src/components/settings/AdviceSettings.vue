@@ -61,6 +61,15 @@
         <div class="hint">用于算出「这次该买多少克」；填 0 表示不设上限</div>
       </el-form-item>
 
+      <el-form-item label="当前可用现金">
+        <el-input-number v-model="group.data.available_cash" :min="0" :step="1000" />
+        <span class="unit">元</span>
+        <div class="hint">
+          真正能马上动用的钱，作为单次建议金额的硬上限；填 0 表示不设上限。
+          这样建议不会让你「先买 1 万」而实际拿不出来
+        </div>
+      </el-form-item>
+
       <el-form-item label="目标持仓克数">
         <el-input-number v-model="group.data.target_grams" :min="0" :step="10" :precision="2" />
         <span class="unit">克</span>

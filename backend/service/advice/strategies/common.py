@@ -29,12 +29,20 @@ def suggest_buy_grams(ctx: AdviceContext, fraction: float = 1.0) -> float | None
     `fraction` 用于「分批」——只买剩余额度的一部分（例如 1/3）；实际比例还会按
     **风险偏好**缩放（保守买得更少、进取买得更多，见 `service.advice.risk`）。
 
+    `available_cash` 是**硬上限**：算出来的金额不能超过手里真正能动的现金。
+    它只封顶、不参与额度分割 —— 否则「现金 1 万、计划总资金 10 万」会被理解成
+    「这批只买现金的 1/3」，而不是「这批本来要买 3.3 万，但现金只有 1 万」。
+
     返回 `None` 表示**偏好没配**，此时只能给方向（买/等），给不出数量；
     返回 `0.0` 表示额度已用尽，应当观望。
     """
     price = ctx.current_price
     if price <= 0:
         return None
+
+    cash_grams = (
+        ctx.prefs.available_cash / price if ctx.prefs.available_cash > 0 else None
+    )
 
     candidates: list[float] = []
     if ctx.prefs.target_grams > 0:
@@ -48,11 +56,28 @@ def suggest_buy_grams(ctx: AdviceContext, fraction: float = 1.0) -> float | None
             return 0.0
         candidates.append(remaining_budget / price)
 
-    if not candidates:
+    if candidates:
+        base = min(candidates)
+    elif cash_grams is not None:
+        # 只配了现金时，以现金作为本次可买额度
+        base = cash_grams
+    else:
         return None
 
-    base = min(candidates)
-    return round(max(base * ctx.risk.buy_fraction(fraction), 0.0), 4)
+    grams = max(base * ctx.risk.buy_fraction(fraction), 0.0)
+    if cash_grams is not None:
+        grams = min(grams, cash_grams)
+    return round(grams, 4)
+
+
+def amount_hint(ctx: AdviceContext, grams: float) -> str:
+    """「多少克 + 约多少钱 + 占可用现金多少」的统一表述"""
+    capital = grams * ctx.current_price
+    text = f"{round(grams, 2):g}g（约 ¥{capital:,.0f}）"
+    share = ctx.cash_share_pct(capital)
+    if share is not None:
+        text += f"，占可用现金 {share:.0f}%"
+    return text
 
 
 def suggest_sell_grams(
