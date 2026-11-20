@@ -128,7 +128,6 @@
 
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
 import { library } from '@fortawesome/fontawesome-svg-core'
 import { faClockRotateLeft, faRotate } from '@fortawesome/free-solid-svg-icons'
 import { adviceApi } from '@/api/modules/advice'

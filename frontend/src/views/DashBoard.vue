@@ -336,7 +336,6 @@
 
 <script setup lang="ts">
 import { ref, watch, onMounted, onUnmounted, defineAsyncComponent } from 'vue'
-import { ElMessage } from 'element-plus'
 import { library } from '@fortawesome/fontawesome-svg-core'
 import {
   faChartLine,

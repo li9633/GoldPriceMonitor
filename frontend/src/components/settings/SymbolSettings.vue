@@ -48,7 +48,6 @@
 
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
 import { library } from '@fortawesome/fontawesome-svg-core'
 import { faPlus, faPen, faTrash } from '@fortawesome/free-solid-svg-icons'
 import { settingsApi } from '@/api/modules/settings'

@@ -95,7 +95,6 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
-import { ElMessage } from 'element-plus'
 import { library } from '@fortawesome/fontawesome-svg-core'
 import { faFileLines, faRotate, faMagnifyingGlass } from '@fortawesome/free-solid-svg-icons'
 import { logsApi, type LogContent } from '@/api/modules/logs'
