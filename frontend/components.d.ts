@@ -83,6 +83,7 @@ declare module 'vue' {
     SymbolSettings: typeof import('./src/components/settings/SymbolSettings.vue')['default']
     TimeRangeFilter: typeof import('./src/components/TimeRangeFilter.vue')['default']
     TokenTrendChart: typeof import('./src/components/TokenTrendChart.vue')['default']
+    TradeAmountFields: typeof import('./src/components/TradeAmountFields.vue')['default']
     TrendBadge: typeof import('./src/components/TrendBadge.vue')['default']
   }
   export interface GlobalDirectives {

@@ -72,6 +72,14 @@ export interface PriceRecord {
   timestamp: string
 }
 
+/** 记账用行情快照（最新价或指定日期的收盘价） */
+export interface PriceQuote {
+  id: number
+  symbol: string
+  price: number
+  timestamp: string
+}
+
 export const priceApi = {
   getDashboard(params?: DashboardParams) {
     return request.get<DashboardResponse>('/prices/dashboard', { params })
@@ -91,6 +99,10 @@ export const priceApi = {
   },
   getRecent(symbol: string, limit = 20) {
     return request.get<PriceRecord[]>('/prices/recent', { params: { symbol, limit } })
+  },
+  /** 不传 date 取最新价；传 date 取该日最后一个价格（补录历史交易用） */
+  getQuote(symbol: string, date?: string) {
+    return request.get<PriceQuote | null>('/prices/quote', { params: { symbol, date } })
   },
   getCount(symbol: string) {
     return request.get<number>('/prices/count', { params: { symbol } })

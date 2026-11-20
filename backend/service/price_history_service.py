@@ -17,6 +17,7 @@ from models.price import (
 from service.exchange_rate_service import ExchangeRateService
 from service.system_settings_service import SystemSettingsService
 from utils.logger import get_logger
+from utils.time_utils import parse_date
 
 logger = get_logger("PriceHistoryService")
 
@@ -155,6 +156,29 @@ class PriceHistoryService:
         return [PriceChartPoint(timestamp=ts, price=p) for ts, p in rows]
 
     # ==================== 最近记录 ====================
+
+    def get_quote(
+        self, symbol: str, date: str | None = None
+    ) -> PriceRecordResponse | None:
+        """记账用行情快照：不传日期取最新价，传日期取该日最后一个价格。
+
+        与 `get_recent_records` 的差别是**不受 24 小时窗口限制** —— 周末或停机后
+        记账时仍能拿到最后一个收盘价，而不是空列表。
+        """
+        if date:
+            row = self.mapper.get_last_record_in_range(
+                symbol,
+                int(parse_date(date).timestamp()),
+                int(parse_date(date, hour=23, minute=59, second=59).timestamp()),
+            )
+        else:
+            row = self.mapper.get_latest_record(symbol)
+        if row is None:
+            return None
+        price, timestamp = row
+        return PriceRecordResponse(
+            id=0, symbol=symbol, price=price, timestamp=timestamp
+        )
 
     def get_recent_records(
         self, symbol: str, limit: int = 20

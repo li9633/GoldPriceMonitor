@@ -99,6 +99,20 @@ def get_chart_data(
     return ApiResponse.ok(service.get_chart_data(symbol, hours, start_date, end_date))
 
 
+# ==================== 行情快照（记账用） ====================
+
+
+@router.get("/quote", response_model=ApiResponse[PriceRecordResponse | None])
+def get_quote(
+    symbol: str = Query(..., description="品种代码"),
+    date: str | None = Query(
+        default=None, description="取该日最后一个价格（YYYY-MM-DD），不传取最新价"
+    ),
+):
+    """最新价 / 当日价 —— 供持仓记账弹窗快捷填入单价"""
+    return ApiResponse.ok(service.get_quote(symbol, date))
+
+
 # ==================== 最近记录 ====================
 
 
