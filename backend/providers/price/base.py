@@ -63,6 +63,35 @@ LAYOUTS: dict[str, dict[str, int]] = {
         "open_interest": 13,
         "date": 17,
     },
+    #: `znb_` 指标类（VIX 等）：名称打头，价格在 [1]，日期在时间之前。
+    #: 实测校验：18.37 − 19.25 = −0.88，与源给出的涨跌额完全吻合，
+    #: 故 [9] 为昨收、[8] 为今开。
+    "znb": {
+        "price": 1,
+        "time": 7,
+        "date": 6,
+        "open": 8,
+        "prev_close": 9,
+        "high": 10,
+        "low": 11,
+    },
+}
+
+#: 个别品种的布局与同前缀其它品种都不同，按 symbol 精确覆盖。
+#:
+#: `DINIW`（美元指数）以时间打头、日期在末尾，只有 11 个字段 ——
+#: 用 `hf_` 布局解析会直接报「字段不足」，这正是 2026-12-03 冒烟时发现的。
+#: 它没有可靠的买卖价与昨收（[8] 与现价恒等），故这两项刻意不映射：
+#: 宁可缺，也不要一个「涨跌幅恒为 0」的假指标。
+EXACT_LAYOUTS: dict[str, dict[str, int]] = {
+    "DINIW": {
+        "price": 1,
+        "time": 0,
+        "date": 10,
+        "open": 5,
+        "high": 6,
+        "low": 7,
+    },
 }
 
 
@@ -75,7 +104,15 @@ def symbol_prefix(symbol: str) -> str | None:
 
 
 def resolve_layout(symbol: str) -> dict[str, int]:
-    """品种 → 字段布局；未识别的前缀退回兜底布局（只取价/时/日）"""
+    """品种 → 字段布局。
+
+    优先级：**精确品种 → 前缀 → 兜底**。
+    先查精确表是必须的：`DINIW` 没有下划线，前缀解析不出东西，
+    落到兜底布局会取到时间字符串当价格。
+    """
+    exact = EXACT_LAYOUTS.get(symbol)
+    if exact is not None:
+        return exact
     prefix = symbol_prefix(symbol)
     return LAYOUTS[prefix] if prefix else FIELD_INDEX_MAP["default"]
 
@@ -188,3 +225,17 @@ class PriceProvider(ABC):
     @abstractmethod
     def fetch(self, symbol: str) -> PriceQuote | None:
         """获取单品种报价；失败返回 None（不抛异常）"""
+
+    def fetch_many(self, symbols: list[str]) -> dict[str, PriceQuote]:
+        """批量取报价，返回 `{symbol: quote}`；缺失的品种不出现在结果里。
+
+        默认实现逐个调用 `fetch`，只为让老数据源不必改就能接批量接口。
+        真正能省请求的源要覆盖它 —— 新浪系一次请求可以带多个品种，
+        按品种逐个请求在品种数上来之后会变成 N 倍连接开销。
+        """
+        results: dict[str, PriceQuote] = {}
+        for symbol in symbols:
+            quote = self.fetch(symbol)
+            if quote is not None:
+                results[symbol] = quote
+        return results

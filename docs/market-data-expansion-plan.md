@@ -213,13 +213,15 @@ CREATE TABLE market_daily (
 
 | 频率 | 任务 | 请求数 | 失败影响 |
 |---|---|---|---|
-| 10s | 新浪批量：`gds_AUTD, hf_XAU, nf_AU0, gds_AU9999` | 1 | 主链路，沿用现有回退链 |
-| 5min | 新浪批量：`gds_AGTD, hf_XAG, hf_GC, DINIW, znb_VIX, hf_CL, hf_HG` | 1 | 比价降级为 N/A |
+| 10s | 监控品种（`gds_AUTD`、`hf_XAU`）批量 | 1 | 主链路，沿用现有回退链 |
+| 5min | 比价品种 10 个批量（含监控品种，保证同一时刻） | 2 | 比价降级为 N/A，不影响主链路 |
 | 1h | 东财 ETF（518880）+ IAU 隐含吨数 | 2 | ETF 层缺失 |
 | 日 15:35 后 | 上期所 kx 日行情 + FRED 4 序列 | 5 | 宏观层滞后一天 |
 | 周六 | CFTC COT | 1 | 拥挤度沿用上周 |
 
-tick 频率下**总请求数从 2 次/10s 变为 1 次/10s**（原来按品种逐个请求，改成批量），净减少。
+比价那 2 次请求的构成：huilvbiao 只带 3 个品种（AUTD/XAU/GC），其余 7 个由新浪一次补齐。
+把监控品种也算进比价批次，是为了让一次快照内的所有输入来自**同一时刻** ——
+拿 10 秒前的金价和 5 分钟前的银价算比值，波动大时误差足以翻转结论。
 
 ---
 
@@ -296,4 +298,71 @@ tick 频率下**总请求数从 2 次/10s 变为 1 次/10s**（原来按品种�
 **测试**：新增 `test/test_market_ticks.py`（13 项：布局位序、0/空串区分、nf_ 时间归一、价格 ≤0 拒绝、跳过不降级、单位不可互换、落库/读回/裁剪）；全量 510 项通过；`ruff` 与 `mypy` 对本次改动文件无告警。
 
 **未做（按计划留给后续阶段）**：`nf_AU0` 尚未加入默认 `monitor_symbols`（改配置会影响现有触发阈值，留到 P4 指标层一起评估）；阈值判定未启用，只入库。
+
+### P2 比价层（已完成，2026-12-03）
+
+**最终品种清单**（这一版定稿，P3 只加宏观序列、不再动清单）
+
+| 品种 | 角色 | 频率 | 去向 | 理由 |
+|---|---|---|---|---|
+| `gds_AUTD` | 监控主体 | 10s | `prices` + `market_ticks` | 现有建议链路的估值基准 |
+| `hf_XAU` | 监控主体（外盘口径） | 10s | `prices` + `market_ticks` | 休市期折算口径、金银比分母之一 |
+| `nf_AU0` | 持仓量来源 | 5min | 仅 `market_ticks` | **唯一能拿到持仓量与持仓变化的地方**；不进 `prices`，避免污染首页统计与回测口径 |
+| `gds_AGTD` | 国内白银 | 5min | 仅 `market_ticks` | 内外白银比价、验证内盘资金 |
+| `hf_XAG` | 伦敦银 | 5min | 仅 `market_ticks` | 金银比 |
+| `hf_GC` | 纽约金 | 5min | 仅 `market_ticks` | 期现基差 GC−XAU |
+| `DINIW` | 美元指数 | 5min | 仅 `market_ticks` | 金价第一负相关量 |
+| `znb_VIX` | 恐慌指数 | 5min | 仅 `market_ticks` | 风险偏好 |
+| `hf_CL` | 原油 | 5min | 仅 `market_ticks` | 油金比（通胀代理） |
+| `hf_HG` | 美铜 | 5min | 仅 `market_ticks` | 铜金比（增长代理） |
+
+为什么 `nf_AU0` 不进 `monitor_symbols`：它会多写一份 `prices` 行，而现有阈值（区间位置、
+均线偏离）都是按单品种价格设计的，多品种会改变首页「总记录数」与日线聚合的口径。
+持仓量是**背景指标**，5 分钟采样足够，没有理由挤进 10 秒主链路。
+
+**改动清单**
+
+| 文件 | 变更 |
+|---|---|
+| `providers/price/base.py` | `LAYOUTS` 增 `znb` 前缀；新增 `EXACT_LAYOUTS`（`DINIW` 专用）；`resolve_layout` 改为「精确 → 前缀 → 兜底」；`PriceProvider.fetch_many()` 默认实现 |
+| `providers/price/sina.py` | `fetch_many`：逗号拼 list，**N 个品种 1 次请求** |
+| `providers/price/huilvbiao.py` | `fetch_many`：端点固定 3 品种，一次请求；`supports` 改为**按实际服务的品种集合**声明 |
+| `providers/price/manager.py` | `fetch_many`：本轮顺序固定、按品种回退、一轮最多切换一次数据源 |
+| `mapper/market_mapper.py` | 新增：`market_context` 表（`timestamp` 主键，天然幂等）+ 读写/裁剪 |
+| `service/market_context_service.py` | 新增：`CONTEXT_SYMBOLS`、`compute_context` 纯函数、`MarketContextService.refresh` |
+| `service/price_service.py` | 改走 `fetch_many`；抽出 `_to_payload` |
+| `service/monitor_service.py` | 5 分钟比价定时器；日级裁剪顺带清比价快照 |
+| `config.py` / `test/conftest.py` | `MARKET_DB_FILE`（`data/market.db`） |
+
+**实测冒烟（真实网络，2026-12-03 12:49，10 品种批量 1.80s）**
+
+| 指标 | 实测值 |
+|---|---|
+| 金银比 | 80.30 |
+| 内外价差 / 溢价率 | +1.34 元/g / +0.1711% |
+| 期现基差 GC−XAU | +22.62 USD/oz |
+| 沪金−T+D | +2.80 元/g |
+| 美元指数 / VIX | 105.08 / 18.37 |
+| 油金比 / 铜金比 | 23.78 / 0.1556 |
+| 沪金持仓 / 成交 | 164,311 手 / 302,370 手 |
+| T+D 成交量 | 33,282 kg |
+
+落库校验：`market_context` 1 行、读回一致；`market_ticks` 8 行；
+`prices` 中 `nf_AU0` 行数 **0**（比价品种不污染价格表）。
+
+**P2 期间踩到并修掉的两个真问题**
+
+1. **`DINIW`/`znb_VIX` 不能按 `hf_` 布局解析**：美元指数只有 11 个字段、时间打头、
+   日期在末尾；VIX 是「名称打头 + 日期在时间之前」。首轮冒烟这两个指标直接判为
+   「字段不足」而丢失 —— 而它们恰是比价层最常用的两个外部变量。
+   校验方法：VIX 的 `18.37 − 19.25 = −0.88` 与源给出的涨跌额完全吻合，据此确认
+   `[9]` 是昨收而不是开盘。
+2. **huilvbiao 的能力声明不能按前缀**：它同属新浪格式，但端点**固定只返回 3 个品种**。
+   按 `gds_`/`hf_` 前缀声明「支持」的后果是：一次比价采集里 6 个品种全部「失败」，
+   失败计数瞬间到阈值，整条链路被切到备源 —— **一次比价采集把主源降级了**。
+   改为按实际服务集合声明后，这些品种直接跳过、不计失败。
+
+**测试**：新增 `test/test_market_context.py`（13 项：比价计算、缺项不补 0、
+批量只发 1 次请求、按品种回退、幂等落库、裁剪）；`test_market_ticks.py` 增 3 项
+（指数类布局、huilvbiao 能力声明）；全量 **525 项通过**。
 

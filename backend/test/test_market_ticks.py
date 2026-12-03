@@ -151,6 +151,37 @@ def test_sina_hf_has_no_volume() -> None:
     assert quote.open_interest is None
 
 
+def test_sina_parses_index_symbols_with_own_layout() -> None:
+    """DINIW / znb_ 的布局与 hf_ 不同，2026-12-03 冒烟时按 hf_ 解析直接失败"""
+    assert resolve_layout("DINIW")["price"] == 1
+    assert resolve_layout("DINIW")["date"] == 10, "日期在末尾（共 11 字段）"
+    assert resolve_layout("znb_VIX")["price"] == 1
+    assert resolve_layout("znb_VIX")["date"] == 6, "日期在时间之前"
+
+    dxy = _fetch_sina(
+        "DINIW",
+        'var hq_str_DINIW="11:35:00,105.0122,105.0122,104.8439,2534,104.8492,'
+        '105.0267,104.7733,105.0122,美元指数,2026-12-03";',
+    )
+    assert dxy is not None
+    assert dxy.price == 105.0122
+    assert dxy.trade_time == "11:35:00"
+    assert dxy.trade_date == "2026-12-03"
+    assert dxy.high == 105.0267 and dxy.low == 104.7733
+    assert dxy.bid is None and dxy.prev_close is None, "指数没有可信买卖价/昨收，宁缺勿猜"
+
+    vix = _fetch_sina(
+        "znb_VIX",
+        'var hq_str_znb_VIX="VIX恐慌指数,18.3700,-0.88,-4.57,,,2026-12-03,'
+        '05:15:01,19.8600,19.2500,19.9300,18.1900,0";',
+    )
+    assert vix is not None
+    assert vix.price == 18.37
+    assert vix.prev_close == 19.25, "18.37−19.25=−0.88，与源给出的涨跌额吻合"
+    assert vix.trade_date == "2026-12-03"
+    assert vix.trade_time == "05:15:01"
+
+
 def test_sina_rejects_non_positive_price() -> None:
     """收盘后 nf_ 可能返回 0.000；当成真实价格入库会污染均线与盈亏"""
     line = (
@@ -169,6 +200,20 @@ def test_huilvbiao_does_not_support_futures() -> None:
     assert provider.supports("gds_AUTD") is True
     assert provider.supports("hf_XAU") is True
     assert provider.supports("nf_AU0") is False
+
+
+def test_huilvbiao_claims_only_what_it_really_serves() -> None:
+    """同属 gds_/hf_ 前缀但不在这三个里的品种，必须声明为不支持。
+
+    2026-12-03 冒烟实测：比价采集一次要 10 个品种，若按前缀声明支持，
+    huilvbiao 会对 6 个品种「失败」，失败计数瞬间到阈值，整条链路被切到备源
+    —— 一次比价采集就把主源降级了。
+    """
+    provider = HuilvbiaoPriceProvider()
+    assert provider.supports("hf_GC") is True, "端点确实带纽约金"
+    assert provider.supports("hf_XAG") is False, "虽同前缀，但端点不返回它"
+    assert provider.supports("gds_AGTD") is False
+    assert provider.supports("DINIW") is False
 
 
 class _Stub:
@@ -192,6 +237,9 @@ class _Stub:
     def fetch(self, symbol: str):
         self.calls += 1
         return self._quote
+
+    def fetch_many(self, symbols: list[str]) -> dict[str, PriceQuote]:
+        return {s: q for s in symbols if (q := self.fetch(s)) is not None}
 
 
 def test_unsupported_provider_is_skipped_without_demoting_primary() -> None:

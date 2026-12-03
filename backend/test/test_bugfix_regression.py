@@ -25,6 +25,7 @@ from providers.calendar.base import CalendarVerdict
 from providers.calendar.online import OnlineCalendarProvider
 from service.advice.advice_engine import AdviceEngine
 from service.monitor_service import (
+    CONTEXT_REFRESH_SECONDS,
     DB_OPTIMIZE_SECONDS,
     LOG_CLEANUP_SECONDS,
     REVIEW_REFRESH_SECONDS,
@@ -78,6 +79,22 @@ class FakePriceMapper:
         self.saved = list(items)
         self.saved_ticks = list(ticks or [])
         return None
+
+
+class FakeMarketContext:
+    """比价服务替身：不联网、不写库，`refresh` 返回 None 表示本轮无快照"""
+
+    def __init__(self) -> None:
+        self.refreshed = 0
+        self.pruned = 0
+
+    def refresh(self, at=None):
+        self.refreshed += 1
+        return None
+
+    def prune(self, keep_days=365):
+        self.pruned += 1
+        return 0
 
 
 class FakeSettings:
@@ -137,9 +154,13 @@ def make_wired_monitor(triggers: list[Trigger]) -> MonitorService:
     monitor._review_timer = DueTimer("回访价格回填", REVIEW_REFRESH_SECONDS)
     monitor._cleanup_timer = DueTimer("日志清理", LOG_CLEANUP_SECONDS)
     monitor._optimize_timer = DueTimer("统计信息刷新", DB_OPTIMIZE_SECONDS)
+    monitor._context_timer = DueTimer("比价快照", CONTEXT_REFRESH_SECONDS)
     for timer in (monitor._settings_timer, monitor._review_timer,
-                  monitor._cleanup_timer, monitor._optimize_timer):
+                  monitor._cleanup_timer, monitor._optimize_timer,
+                  monitor._context_timer):
         timer.mark(at)
+    # 比价采集：本组用例只验证触发器接线，比价用空替身（返回 None 表示未采集）
+    monitor.market_context = FakeMarketContext()
     return monitor
 
 

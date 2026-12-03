@@ -37,6 +37,7 @@ config.PRICE_HISTORY_DB_FILE = os.path.join(_STATE, "prices.db")
 config.PORTFOLIO_DB_FILE = os.path.join(_STATE, "portfolio.db")
 config.SYSTEM_SETTINGS_DB_FILE = os.path.join(_STATE, "system_settings.db")
 config.MODEL_POOL_DB_FILE = os.path.join(_STATE, "model_pool.db")
+config.MARKET_DB_FILE = os.path.join(_STATE, "market.db")
 
 
 @pytest.fixture

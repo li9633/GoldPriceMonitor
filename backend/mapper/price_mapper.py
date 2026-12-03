@@ -350,6 +350,21 @@ class PriceMapper(SQLiteMapper):
 
     # ==================== 行情快照（market_ticks） ====================
 
+    def save_ticks(self, ticks: list[MarketTick]) -> None:
+        """只写快照、不碰 `prices`。
+
+        比价品种（白银、美元指数、VIX…）每 5 分钟采一次样，它们不是监控品种：
+        写进 `prices` 会让首页总记录数与日线聚合凭空膨胀 5 倍，而回测与图表
+        根本不看这些品种。快照表才是它们该去的地方。
+        """
+        if not ticks:
+            return
+        ts = int(now().timestamp())
+        with self._session() as conn:
+            conn.executemany(
+                _MARKET_TICKS_INSERT, [tick.as_row(ts) for tick in ticks]
+            )
+
     def get_latest_tick(self, symbol: str) -> dict | None:
         """最新一条行情快照 —— 设置页自检、以及「量比」类指标的最近基准"""
         with self._session() as conn:

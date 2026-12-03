@@ -139,6 +139,9 @@ class StubProvider:
             self._trace.append(self._name)
         return self._quote
 
+    def fetch_many(self, symbols):
+        return {s: q for s in symbols if (q := self.fetch(s)) is not None}
+
 
 def _quote(symbol="gds_AUTD", price=906.80):
     from providers.price.base import PriceQuote

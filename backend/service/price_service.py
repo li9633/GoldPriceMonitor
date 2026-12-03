@@ -5,7 +5,7 @@
 - 伦敦金人民币折算：依赖汇率链，仍在本层做（它是「展示口径」而非源数据）。
 """
 
-from providers.price import PriceProviderManager, get_price_manager
+from providers.price import PriceProviderManager, PriceQuote, get_price_manager
 from service.system_settings_service import SystemSettingsService
 from utils.currency_utils import convert_london_gold_to_cny
 from utils.logger import get_logger
@@ -28,15 +28,45 @@ class PriceService:
         self._symbol_name_map = None
 
     def fetch_current_price(self, symbol: str) -> dict | None:
-        quote = self.provider_manager.fetch(symbol)
-        if quote is None:
-            return None
+        return self.fetch_all_gold_prices([symbol]).get(symbol)
+
+    def fetch_all_gold_prices(self, symbols: list[str]) -> dict[str, dict | None]:
+        """一次批量取回全部品种（源支持批量时只发一次请求）。
+
+        改造前是逐品种调用，2 个品种就是 2 次连接、10 个品种就是 10 次 ——
+        而新浪系接口本身就支持逗号分隔的批量查询。
+        """
+        quotes = self.provider_manager.fetch_many(symbols)
+        results: dict[str, dict | None] = {}
+        for symbol in symbols:
+            quote = quotes.get(symbol)
+            if quote is None:
+                results[symbol] = None
+                logger.warning(f"抓价失败 symbol={symbol}")
+                continue
+            data = self._to_payload(quote)
+            if symbol == "hf_XAU":
+                try:
+                    data["converted_cny_price"] = convert_london_gold_to_cny(
+                        data["price"], None
+                    )
+                except RuntimeError as e:
+                    logger.warning(f"伦敦金人民币折算失败：{e}")
+            results[symbol] = data
+            logger.debug(
+                f"抓价成功 symbol={symbol} price={data['price']} "
+                f"trade_date={data['date']} volume={data.get('volume')}"
+            )
+        return results
+
+    def _to_payload(self, quote: PriceQuote) -> dict:
+        """`PriceQuote` → 展示字典（对外的稳定契约，核心 5 键不变）"""
         return {
             "symbol": quote.symbol,
             "price": quote.price,
             "time": quote.trade_time,
             "date": quote.trade_date,
-            "name": self.symbol_name_map.get(symbol, symbol),
+            "name": self.symbol_name_map.get(quote.symbol, quote.symbol),
             # 以下为行情扩展 P1 新增：源里本来就有，此前未取。
             # 缺失（外盘无成交量、代理无该字段）时保持 None，**不要补 0** ——
             # 「没有这个数」和「这个数是 0」在量比、持仓变化里含义完全不同。
@@ -51,24 +81,3 @@ class PriceService:
             "spread_bp": quote.spread_bp,
             "source": quote.source,
         }
-
-    def fetch_all_gold_prices(self, symbols: list[str]) -> dict[str, dict | None]:
-        results = {}
-        for symbol in symbols:
-            data = self.fetch_current_price(symbol)
-            if data and "hf_XAU" == symbol:
-                try:
-                    data["converted_cny_price"] = convert_london_gold_to_cny(
-                        data["price"], None
-                    )
-                except RuntimeError as e:
-                    logger.warning(f"伦敦金人民币折算失败：{e}")
-            results[symbol] = data
-            if data:
-                logger.debug(
-                    f"抓价成功 symbol={symbol} price={data['price']} "
-                    f"trade_date={data['date']}"
-                )
-            else:
-                logger.warning(f"抓价失败 symbol={symbol}")
-        return results

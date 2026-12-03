@@ -49,16 +49,36 @@ class SinaPriceProvider(PriceProvider):
         return _API_URL
 
     def fetch(self, symbol: str) -> PriceQuote | None:
+        return self.fetch_many([symbol]).get(symbol)
+
+    def fetch_many(self, symbols: list[str]) -> dict[str, PriceQuote]:
+        """一次请求带多个品种（`list=a,b,c`）。
+
+        品种数从 2 涨到 10 之后，逐个请求会让每轮巡检从 1 次连接变成 10 次；
+        新浪接口本身就支持逗号分隔，没有理由不用。
+        """
+        wanted = list(dict.fromkeys(symbols))
+        if not wanted:
+            return {}
         try:
             response = requests.get(
-                _API_URL.format(symbol=symbol), headers=_HEADERS, timeout=_TIMEOUT
+                _API_URL.format(symbol=",".join(wanted)),
+                headers=_HEADERS,
+                timeout=_TIMEOUT,
             )
             response.raise_for_status()
             response.encoding = "gbk"
-            return self._parse(symbol, response.text)
+            text = response.text
         except requests.RequestException as e:
-            logger.error(f"[{now()}] 新浪获取{symbol}价格失败: {e}")
-            return None
+            logger.error(f"[{now()}] 新浪批量获取价格失败: {e}")
+            return {}
+
+        results: dict[str, PriceQuote] = {}
+        for symbol in wanted:
+            quote = self._parse(symbol, text)
+            if quote is not None:
+                results[symbol] = quote
+        return results
 
     @staticmethod
     def _parse(symbol: str, text: str) -> PriceQuote | None:

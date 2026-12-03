@@ -5,6 +5,7 @@ from models.advice import AdviceStatus
 from models.market import MarketTick
 from service.advice.advice_engine import AdviceEngine, ComputedAdvice
 from service.history_import_service import init_historical_data
+from service.market_context_service import MarketContextService
 from service.notification_service import NotificationService
 from service.price_service import PriceService
 from service.runtime_status_service import get_runtime_status
@@ -38,6 +39,12 @@ DB_OPTIMIZE_SECONDS = 86400.0
 #: 买入后 T+n 复盘的检查间隔（秒）。触发条件按「买入日期 + N 天」判定，
 #: 所以间隔大小不影响是否会漏 —— 只影响最迟多久被发现。
 FOLLOWUP_REVIEW_SECONDS = 3600.0
+#: 比价快照的采样间隔（秒）。
+#:
+#: 为什么不跟主巡检一样 10 秒：金银比、美元指数、VIX 这类量在 5 分钟内
+#: 几乎不动，而 10 秒采样会让快照表从 288 条/天涨到 8.6 万条/天（30 倍），
+#: 却换不来任何判断精度的提升。
+CONTEXT_REFRESH_SECONDS = 300.0
 
 
 class MonitorService:
@@ -46,6 +53,10 @@ class MonitorService:
         self.settings = SystemSettingsService()
         self.price_mapper = PriceMapper()
         self.price_service = PriceService()
+        # 跨品种比价：复用同一个 PriceMapper，避免二次建表与日线自愈
+        self.market_context = MarketContextService(
+            price_service=self.price_service, price_mapper=self.price_mapper
+        )
         self.notification_service = NotificationService()
         # 规则在 signals / strategies，LLM 只负责措辞
         self.advice_engine = AdviceEngine()
@@ -82,6 +93,7 @@ class MonitorService:
         self._review_timer = DueTimer("回访价格回填", REVIEW_REFRESH_SECONDS)
         self._cleanup_timer = DueTimer("日志清理", LOG_CLEANUP_SECONDS)
         self._optimize_timer = DueTimer("统计信息刷新", DB_OPTIMIZE_SECONDS)
+        self._context_timer = DueTimer("比价快照", CONTEXT_REFRESH_SECONDS)
 
         self._refresh_settings()
 
@@ -152,6 +164,9 @@ class MonitorService:
         events_before = self.alert_count
 
         self._refresh_settings_if_needed()
+        # 比价快照不依赖主品种：主品种抓价失败时它照样该采样，
+        # 否则「主源抖动 → 比价断档」会变成一条查不出来的数据空洞。
+        self._refresh_context_if_due()
 
         prices_data = self.price_service.fetch_all_gold_prices(self.monitor_symbols)
 
@@ -396,6 +411,27 @@ class MonitorService:
                 f"成功 {result['filled']} 条，缺价跳过 {result['skipped']} 条"
             )
 
+    def _refresh_context_if_due(self) -> None:
+        """定期采集跨品种比价（金银比 / 内外溢价 / 期现基差 / DXY / VIX…）。
+
+        失败只记日志：比价是背景信息，不该因为它挂了就中断主巡检。
+        """
+        at = now()
+        if not self._context_timer.is_due(at):
+            return
+        self._context_timer.mark(at)
+        try:
+            ctx = self.market_context.refresh(at)
+        except Exception as exc:  # noqa: BLE001
+            self.logger.warning(f"比价快照采集失败：{exc}")
+            return
+        if ctx is None:
+            return
+        self.logger.debug(
+            f"比价快照 金银比={ctx.gold_silver_ratio} 内外溢价={ctx.premium_pct}% "
+            f"基差={ctx.basis_usd} 持仓={ctx.shfe_oi}"
+        )
+
     def _refresh_settings_if_needed(self) -> None:
         at = now()
         if not self._settings_timer.is_due(at):
@@ -447,6 +483,13 @@ class MonitorService:
                 f"行情快照裁剪：删除 {removed} 行"
                 f"（保留 {MARKET_TICKS_RETENTION_DAYS} 天）"
             )
+        try:
+            dropped = self.market_context.prune()
+        except Exception as exc:  # noqa: BLE001
+            self.logger.warning(f"比价快照裁剪失败：{exc}")
+            return
+        if dropped:
+            self.logger.info(f"比价快照裁剪：删除 {dropped} 行")
 
     def _optimize_databases(self) -> None:
         """每日刷新一次 SQLite 统计信息（`PRAGMA optimize`，必要时才真正 ANALYZE）。
