@@ -28,6 +28,7 @@ from service.monitor_service import (
     CONTEXT_REFRESH_SECONDS,
     DB_OPTIMIZE_SECONDS,
     LOG_CLEANUP_SECONDS,
+    MACRO_REFRESH_SECONDS,
     REVIEW_REFRESH_SECONDS,
     SETTINGS_REFRESH_SECONDS,
     MonitorService,
@@ -97,6 +98,17 @@ class FakeMarketContext:
         return 0
 
 
+class FakeMacro:
+    """宏观服务替身：本组用例不验证宏观，refresh 只记调用次数"""
+
+    def __init__(self) -> None:
+        self.refreshed = 0
+
+    def refresh(self, at=None, force=False):
+        self.refreshed += 1
+        return None
+
+
 class FakeSettings:
     def get_monitor_config(self):
         return {"main_symbol": "gds_AUTD", "monitor_symbols": ["gds_AUTD"], "check_interval": 10}
@@ -155,12 +167,14 @@ def make_wired_monitor(triggers: list[Trigger]) -> MonitorService:
     monitor._cleanup_timer = DueTimer("日志清理", LOG_CLEANUP_SECONDS)
     monitor._optimize_timer = DueTimer("统计信息刷新", DB_OPTIMIZE_SECONDS)
     monitor._context_timer = DueTimer("比价快照", CONTEXT_REFRESH_SECONDS)
+    monitor._macro_timer = DueTimer("宏观序列", MACRO_REFRESH_SECONDS)
     for timer in (monitor._settings_timer, monitor._review_timer,
                   monitor._cleanup_timer, monitor._optimize_timer,
-                  monitor._context_timer):
+                  monitor._context_timer, monitor._macro_timer):
         timer.mark(at)
-    # 比价采集：本组用例只验证触发器接线，比价用空替身（返回 None 表示未采集）
+    # 比价/宏观：本组用例只验证触发器接线，用空替身（不联网、不写库）
     monitor.market_context = FakeMarketContext()
+    monitor.macro = FakeMacro()
     return monitor
 
 

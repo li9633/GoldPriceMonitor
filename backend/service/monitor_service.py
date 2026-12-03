@@ -5,6 +5,7 @@ from models.advice import AdviceStatus
 from models.market import MarketTick
 from service.advice.advice_engine import AdviceEngine, ComputedAdvice
 from service.history_import_service import init_historical_data
+from service.macro_service import MacroService
 from service.market_context_service import MarketContextService
 from service.notification_service import NotificationService
 from service.price_service import PriceService
@@ -45,6 +46,12 @@ FOLLOWUP_REVIEW_SECONDS = 3600.0
 #: 几乎不动，而 10 秒采样会让快照表从 288 条/天涨到 8.6 万条/天（30 倍），
 #: 却换不来任何判断精度的提升。
 CONTEXT_REFRESH_SECONDS = 300.0
+#: 宏观序列的刷新间隔（秒）。
+#:
+#: 四个源的节奏都远慢于 1 小时（上期所/FRED 是 T+1、COT 周度），所以真正的
+#: 节流在 `MacroService` 里按「库里最新一天」判断；这里定 1 小时只是保证
+#: 收盘后能在一小时内拿到当日数据。
+MACRO_REFRESH_SECONDS = 3600.0
 
 
 class MonitorService:
@@ -57,6 +64,8 @@ class MonitorService:
         self.market_context = MarketContextService(
             price_service=self.price_service, price_mapper=self.price_mapper
         )
+        # 宏观序列：上期所 / FRED / COT / ETF
+        self.macro = MacroService(price_mapper=self.price_mapper)
         self.notification_service = NotificationService()
         # 规则在 signals / strategies，LLM 只负责措辞
         self.advice_engine = AdviceEngine()
@@ -94,6 +103,7 @@ class MonitorService:
         self._cleanup_timer = DueTimer("日志清理", LOG_CLEANUP_SECONDS)
         self._optimize_timer = DueTimer("统计信息刷新", DB_OPTIMIZE_SECONDS)
         self._context_timer = DueTimer("比价快照", CONTEXT_REFRESH_SECONDS)
+        self._macro_timer = DueTimer("宏观序列", MACRO_REFRESH_SECONDS)
 
         self._refresh_settings()
 
@@ -167,6 +177,7 @@ class MonitorService:
         # 比价快照不依赖主品种：主品种抓价失败时它照样该采样，
         # 否则「主源抖动 → 比价断档」会变成一条查不出来的数据空洞。
         self._refresh_context_if_due()
+        self._refresh_macro_if_due()
 
         prices_data = self.price_service.fetch_all_gold_prices(self.monitor_symbols)
 
@@ -431,6 +442,21 @@ class MonitorService:
             f"比价快照 金银比={ctx.gold_silver_ratio} 内外溢价={ctx.premium_pct}% "
             f"基差={ctx.basis_usd} 持仓={ctx.shfe_oi}"
         )
+
+    def _refresh_macro_if_due(self) -> None:
+        """定期刷新宏观序列（上期所 / FRED / COT / ETF）。
+
+        真正的节流在 `MacroService` 里按「库里最新一天」判断，这里只管到点。
+        失败只记日志：宏观是背景信息，不该中断主巡检。
+        """
+        at = now()
+        if not self._macro_timer.is_due(at):
+            return
+        self._macro_timer.mark(at)
+        try:
+            self.macro.refresh(at)
+        except Exception as exc:  # noqa: BLE001
+            self.logger.warning(f"宏观序列刷新失败：{exc}")
 
     def _refresh_settings_if_needed(self) -> None:
         at = now()
