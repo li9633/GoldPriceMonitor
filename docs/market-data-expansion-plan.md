@@ -427,3 +427,52 @@ CREATE TABLE market_daily (
 ETF 吨数、节流幂等、15:35 前目标日回退、非交易日跳过、陈旧标记、实际利率自洽、
 序列正序与幂等）；全量 **542 项通过**。
 
+### P4 指标层（已完成，2026-12-03）
+
+**模块**
+
+| 文件 | 职责 |
+|---|---|
+| `service/indicators/types.py` | `TickPoint` / `Bar` 值对象（不可变，无 IO） |
+| `service/indicators/bars.py` | 快照 → K 线：OHLC 聚合、**成交量差分与日切** |
+| `service/indicators/series.py` | `sma` / `ema` / `stdev` / `linear_slope` / `percentile_rank` / `change_pct` / `max_drawdown` |
+| `service/indicators/volatility.py` | 真实波幅、ATR（Wilder）、ATR%、布林带 `%B` + 带宽 |
+| `service/indicators/momentum.py` | RSI（Wilder）、MACD（柱体 + 斜率）、ROC |
+| `service/indicators/volume.py` | 量比、OBV 及其斜率、持仓变化率、**四象限状态**、量价背离、日内振幅/跳空/涨跌幅/点差 |
+| `service/indicators/structure.py` | 摆动高低点、趋势结构（HH/HL）、区间位置、**斜率兜底** |
+| `service/indicators/compute.py` | 组装入口 `compute_all(ticks, interval)` |
+
+**本层刻意不做的事**：不含任何阈值。「量比 1.8」是计算，「1.8 算放量」是判断。
+把阈值写进计算层，校准数据一变就要改算法；分开之后只需调常数。
+
+**三个必须处理的口径问题**
+
+1. **成交量是当日累计值，必须差分**。直接比较两根 tick 的 `volume`，比值永远
+   接近 1:1，「量比」这个指标会变成常数 1 而看不出任何异常。
+2. **差分必须跨日归零**。隔夜累计值从头开始，`v_t − v_{t−1}` 会变成负数。
+   检测 `trade_date` 变化时，把新会话第一个值直接当成本段增量。
+   不变量（有测试保证）：同一交易日内各段增量之和 == 最后一条累计值。
+3. **结构法在单边窗口会失效**。`trend_structure` 要求两个高点 + 两个低点，
+   近乎单边的行情里一个摆动点都找不到 → 返回 None。此时用
+   `slope_pct_per_bar`（每根线涨跌百分之几）兜底，它返回原始斜率、不做判定。
+
+**真实数据验证（2026-12-03，开发库 3467 条 gds_AUTD 历史价格）**
+
+| 粒度 | 根数 | ATR% | %B | RSI14 | MACD 柱 | 趋势 |
+|---|---|---|---|---|---|---|
+| 1 分钟 | 54 | 0.0400 | 0.4485 | 42.44 | +0.0804 | None（摆动点不足） |
+| 5 分钟 | 12 | — | — | — | — | — |
+| 1 小时 | 2 | — | — | — | — | — |
+
+结论：**指标根数与数据密度必须匹配**。同一批数据在 1 分钟粒度能算出全部指标，
+在 1 小时粒度只有 2 根线、全部返回 None（这是正确降级，不是 bug）。
+生产环境 10 秒一条，5 分钟线一天 288 根，密度充足；历史库是稀疏采样，
+所以回填时要按实际密度选粒度。
+
+**老库升级验证**：在既有 6,684 行的 `prices.db` 上构造 `PriceMapper`，
+`market_ticks` 自动建表、`prices` 行数保持 3,467 不变 —— 新增表不影响既有数据。
+
+**测试**：`test/test_indicators.py` 47 项，全部对着**手算值**断言
+（ATR = 11/3、布林标准差 = √33.25、OBV 序列 [0,20,−10,30]、四象限六种组合等）；
+全量 **589 项通过**。
+
