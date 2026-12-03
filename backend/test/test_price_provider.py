@@ -211,9 +211,14 @@ def test_price_service_delegates_and_keeps_shape() -> None:
     service = PriceService(provider_manager=manager)
     data = service.fetch_current_price("gds_AUTD")
     assert data is not None
-    assert set(data) == {"symbol", "price", "time", "date", "name"}
+    # 行情扩展 P1：核心 5 个键保持不变（老消费方零改动），新增字段为增量
+    assert {"symbol", "price", "time", "date", "name"} <= set(data)
     assert data["price"] == 906.80
     assert data["name"] == "gds_AUTD" or data["name"]  # 名称来自设置映射
+    # 源没给量时必须为 None —— 补 0 会让「没有数据」在指标层看起来像「量为零」
+    assert data["volume"] is None
+    assert data["open_interest"] is None
+    assert data["spread_bp"] is None
 
 
 def test_price_service_converts_london_gold() -> None:

@@ -31,6 +31,9 @@ coverage/
 *.db-shm
 *.sqlite3
 
+# ---- 探测脚本的运行产物（结构与数值随时会变，只保留脚本本身）----
+backend/scripts/*.json
+
 # ---- 环境变量 ----
 .env
 .env.*

@@ -37,6 +37,19 @@ class PriceService:
             "time": quote.trade_time,
             "date": quote.trade_date,
             "name": self.symbol_name_map.get(symbol, symbol),
+            # 以下为行情扩展 P1 新增：源里本来就有，此前未取。
+            # 缺失（外盘无成交量、代理无该字段）时保持 None，**不要补 0** ——
+            # 「没有这个数」和「这个数是 0」在量比、持仓变化里含义完全不同。
+            "bid": quote.bid,
+            "ask": quote.ask,
+            "open": quote.open,
+            "high": quote.high,
+            "low": quote.low,
+            "prev_close": quote.prev_close,
+            "volume": quote.volume,
+            "open_interest": quote.open_interest,
+            "spread_bp": quote.spread_bp,
+            "source": quote.source,
         }
 
     def fetch_all_gold_prices(self, symbols: list[str]) -> dict[str, dict | None]:

@@ -1,7 +1,8 @@
 import time
 
-from mapper.price_mapper import PriceMapper
+from mapper.price_mapper import MARKET_TICKS_RETENTION_DAYS, PriceMapper
 from models.advice import AdviceStatus
+from models.market import MarketTick
 from service.advice.advice_engine import AdviceEngine, ComputedAdvice
 from service.history_import_service import init_historical_data
 from service.notification_service import NotificationService
@@ -198,16 +199,24 @@ class MonitorService:
         )
 
     def _save_prices(self, prices_data: dict, current_price: float) -> None:
-        """一轮巡检的多品种点位一次事务落库。
+        """一轮巡检的多品种点位一次事务落库（含行情快照）。
 
         原来是每个品种各开连接各提交一次（实测 17.5ms/tick，两次提交的
         fsync 各付一遍）；合并后一次提交，且顺带更新日线聚合。
+
+        快照（`market_ticks`）与价格同事务、同时间戳：成交量与持仓量必须和
+        价格是同一时刻的数，否则量比、持仓变化会拿两个时点做除法。
         """
         items = [(self.main_symbol, current_price)]
         london_data = prices_data.get("hf_XAU")
         if london_data:
             items.append(("hf_XAU", london_data["price"]))
-        self.price_mapper.save_prices(items)
+        ticks = [
+            MarketTick.from_mapping(symbol, data)
+            for symbol, data in prices_data.items()
+            if data and data.get("price")
+        ]
+        self.price_mapper.save_prices(items, ticks=ticks)
 
     # ==================== 建议 ====================
 
@@ -420,6 +429,24 @@ class MonitorService:
         log_config = self.settings.get_log_config()
         keep_days = log_config.get("keep_days", 30) if log_config else 30
         cleanup_old_logs(keep_days)
+        self._prune_market_ticks()
+
+    def _prune_market_ticks(self) -> None:
+        """裁剪过期行情快照。
+
+        挂在日志清理同一个日级定时器里：两者都是「每天一次、删旧数据」的
+        同类事务，再开一个定时器只会多一个可能忘记 mark 的状态。
+        """
+        try:
+            removed = self.price_mapper.prune_market_ticks()
+        except Exception as exc:  # noqa: BLE001
+            self.logger.warning(f"行情快照裁剪失败：{exc}")
+            return
+        if removed:
+            self.logger.info(
+                f"行情快照裁剪：删除 {removed} 行"
+                f"（保留 {MARKET_TICKS_RETENTION_DAYS} 天）"
+            )
 
     def _optimize_databases(self) -> None:
         """每日刷新一次 SQLite 统计信息（`PRAGMA optimize`，必要时才真正 ANALYZE）。

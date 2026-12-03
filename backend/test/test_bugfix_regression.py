@@ -69,9 +69,14 @@ class FakePriceMapper:
     def save_price(self, symbol, price):
         return None
 
-    def save_prices(self, items):
-        """批量写入接口 —— MonitorService._save_prices 现在走这个（一次事务）。"""
+    def save_prices(self, items, ticks=None):
+        """批量写入接口 —— MonitorService._save_prices 现在走这个（一次事务）。
+
+        `ticks` 是行情扩展 P1 新增的可选参数（成交量/持仓量快照），
+        本用例只关心触发器调用链，快照内容不在断言范围内。
+        """
         self.saved = list(items)
+        self.saved_ticks = list(ticks or [])
         return None
 
 

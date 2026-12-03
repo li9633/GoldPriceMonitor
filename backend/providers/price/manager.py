@@ -3,6 +3,10 @@
 huilvbiao 为主源，新浪为备源。每次调用从当前主源开始逐个尝试：
 主源失败立即落到备源，**成功者成为新的当前源**（含单次失败的软漂移；
 连续失败 2 次会在循环内主动切换）。备源成功后主源恢复，会自然回切。
+
+`supports()` 为 False 的源**跳过且不计失败**：当前置换成 `nf_` 国内期货时，
+huilvbiao 没有这个系列，把「不支持」算成「失败」会让备源顶替掉主源，
+之后连 `gds_` 品种也改走备源 —— 一个品种的缺能力污染整条链路。
 """
 
 from providers.price.base import PriceProvider, PriceQuote
@@ -43,9 +47,14 @@ class PriceProviderManager:
         ]
 
     def fetch(self, symbol: str) -> PriceQuote | None:
+        failures = 0
         for offset in range(len(self._providers)):
             idx = (self._current_index + offset) % len(self._providers)
             provider = self._providers[idx]
+            # getattr：测试里的 StubProvider 是鸭子类型替身，不带 supports()
+            supports = getattr(provider, "supports", None)
+            if supports is not None and not supports(symbol):
+                continue
             try:
                 quote = provider.fetch(symbol)
             except Exception:  # noqa: BLE001
@@ -53,15 +62,25 @@ class PriceProviderManager:
                 quote = None
 
             if quote is not None:
-                self._on_success(idx)
+                quote.source = provider.provider_name
+                # 只有「真的失败过」才让备源顶替主源；跳过不算失败，
+                # 否则查一次 nf_ 品种就会把主源永久降级。
+                self._on_success(idx, promote=failures > 0)
                 return quote
+            failures += 1
             self._on_failure(idx, symbol)
-        logger.error(f"所有金价数据源均不可用：{symbol}")
+
+        if failures == 0:
+            logger.error(f"没有数据源支持该品种：{symbol}")
+        else:
+            logger.error(f"所有金价数据源均不可用：{symbol}")
         return None
 
-    def _on_success(self, idx: int) -> None:
+    def _on_success(self, idx: int, *, promote: bool) -> None:
         name = self._providers[idx].provider_name
         self._fail_counts[name] = 0
+        if not promote:
+            return
         if idx < self._current_index:
             logger.info(f"金价数据源已恢复: {name}")
         self._current_index = idx

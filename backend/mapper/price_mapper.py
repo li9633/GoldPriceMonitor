@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 
 from config import PRICE_HISTORY_DB_FILE
 from mapper.base import SQLiteMapper
+from models.market import MarketTick
 from utils.logger import get_logger
 from utils.time_utils import from_timestamp, now, parse_date, today, today_end
 
@@ -34,6 +35,42 @@ DAILY_TABLE_DDL = """CREATE TABLE IF NOT EXISTS prices_daily (
 #: 图表跨度超过该小时数时，分桶粒度已达到「按天」（见 `_resolve_bucket`），
 #: 直接读日线表；更短的跨度仍走原始 tick，保证分时曲线不失真。
 DAILY_CHART_THRESHOLD_HOURS = 2160
+
+#: 行情快照表（行情扩展 P1）—— 与 `prices` **并列**，`prices` 只增不改。
+#:
+#: 为什么不给 `prices` 加列：它已有 600 万行历史 + 日线聚合 + 图表分桶 + 回测
+#: 口径，全部建立在「只有 symbol/timestamp/price」这个前提上。就地加列会让
+#: 历史行全为 NULL，聚合 SQL 与分桶逻辑都要跟着改，收益却只是少一张表。
+#:
+#: 单位注意：`volume` 保持**源口径**（gds_ 千克 / nf_ 手），换算见
+#: `providers/market/units.py`。写的时候不猜，读的时候按 symbol 决定。
+MARKET_TICKS_DDL = """CREATE TABLE IF NOT EXISTS market_ticks (
+    id            INTEGER PRIMARY KEY,
+    timestamp     INTEGER NOT NULL,
+    symbol        TEXT    NOT NULL,
+    trade_date    TEXT,
+    price         REAL    NOT NULL,
+    bid           REAL,
+    ask           REAL,
+    open          REAL,
+    high          REAL,
+    low           REAL,
+    prev_close    REAL,
+    volume        REAL,
+    open_interest REAL,
+    source        TEXT
+)"""
+
+_MARKET_TICKS_INSERT = (
+    "INSERT INTO market_ticks (timestamp, symbol, trade_date, price, bid, ask, "
+    "open, high, low, prev_close, volume, open_interest, source) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+)
+
+#: 快照保留天数。10 秒一条 × 2 品种 ≈ 1.7 万行/天，180 天约 300 万行、
+#: 单表 200MB 量级 —— 与 prices 同库仍在 SQLite 舒适区。
+#: 超过保留期的数据由日线聚合（prices_daily）继续承担长期统计。
+MARKET_TICKS_RETENTION_DAYS = 180
 
 
 def _day_bucket(ts: float | int) -> int:
@@ -168,6 +205,7 @@ class PriceMapper(SQLiteMapper):
                           price REAL)""")
             self._ensure_indexes(conn)
             self._ensure_daily_table(conn)
+            self._ensure_market_ticks(conn)
         self._sync_daily_on_startup()
 
     # ==================== 日线聚合表维护 ====================
@@ -175,6 +213,19 @@ class PriceMapper(SQLiteMapper):
     @staticmethod
     def _ensure_daily_table(conn: sqlite3.Connection) -> None:
         conn.execute(DAILY_TABLE_DDL)
+
+    @staticmethod
+    def _ensure_market_ticks(conn: sqlite3.Connection) -> None:
+        """建快照表与索引。
+
+        索引只有 `(symbol, timestamp)` 一条：快照的查询方式全部是「某品种某时间
+        之后」，从不会按 volume/持仓量过滤。多建索引只会拖慢 10 秒一次的写入。
+        """
+        conn.execute(MARKET_TICKS_DDL)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_ticks_symbol_ts "
+            "ON market_ticks(symbol, timestamp)"
+        )
 
     @staticmethod
     def _upsert_daily(
@@ -267,12 +318,20 @@ class PriceMapper(SQLiteMapper):
     def save_price(self, symbol: str, price: float):
         self.save_prices([(symbol, price)])
 
-    def save_prices(self, items: list[tuple[str, float]]) -> None:
-        """一轮巡检的多个品种一次事务落库（含日线聚合）。
+    def save_prices(
+        self,
+        items: list[tuple[str, float]],
+        ticks: list[MarketTick] | None = None,
+    ) -> None:
+        """一轮巡检的多个品种一次事务落库（含日线聚合与行情快照）。
 
         原先每个品种各开一个连接各提交一次（实测 17.5ms/tick），合并成一次
         事务后只需一次提交成本；日线聚合搭同一事务顺带更新，不会出现
         「点位写了、聚合没写」的中间态。
+
+        `ticks` 走同一事务、同一时间戳：快照里的成交量与持仓量必须与
+        `prices` 里那条价格**同一时刻**，否则后面算量比/持仓变化时会拿
+        两个不同时点的数做除法。为 None 时行为与改造前完全一致。
         """
         ts = int(now().timestamp())
         day = _day_bucket(ts)
@@ -284,6 +343,64 @@ class PriceMapper(SQLiteMapper):
                     (symbol, price, ts),
                 )
                 self._upsert_daily(c, symbol, day, price)
+            if ticks:
+                c.executemany(
+                    _MARKET_TICKS_INSERT, [tick.as_row(ts) for tick in ticks]
+                )
+
+    # ==================== 行情快照（market_ticks） ====================
+
+    def get_latest_tick(self, symbol: str) -> dict | None:
+        """最新一条行情快照 —— 设置页自检、以及「量比」类指标的最近基准"""
+        with self._session() as conn:
+            row = conn.execute(
+                "SELECT timestamp, trade_date, price, bid, ask, open, high, low, "
+                "prev_close, volume, open_interest, source FROM market_ticks "
+                "WHERE symbol = ? ORDER BY timestamp DESC LIMIT 1",
+                (symbol,),
+            ).fetchone()
+        if not row:
+            return None
+        return {
+            "timestamp": row[0],
+            "trade_date": row[1],
+            "price": row[2],
+            "bid": row[3],
+            "ask": row[4],
+            "open": row[5],
+            "high": row[6],
+            "low": row[7],
+            "prev_close": row[8],
+            "volume": row[9],
+            "open_interest": row[10],
+            "source": row[11],
+        }
+
+    def count_market_ticks(self, symbol: str | None = None) -> int:
+        with self._session() as conn:
+            if symbol:
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM market_ticks WHERE symbol = ?", (symbol,)
+                ).fetchone()
+            else:
+                row = conn.execute("SELECT COUNT(*) FROM market_ticks").fetchone()
+        return int(row[0]) if row else 0
+
+    def prune_market_ticks(
+        self, keep_days: int = MARKET_TICKS_RETENTION_DAYS
+    ) -> int:
+        """删除超过保留期的快照，返回删除行数。
+
+        与 `prices` 的取舍不同：`prices` 是「价格历史」的唯一来源，必须长期保留；
+        快照里的成交量/持仓量只需支撑「近期量比与持仓变化」，长期统计由
+        日线聚合承担，所以可以放心裁剪。
+        """
+        cutoff = int((now() - timedelta(days=keep_days)).timestamp())
+        with self._session() as conn:
+            cur = conn.execute(
+                "DELETE FROM market_ticks WHERE timestamp < ?", (cutoff,)
+            )
+            return cur.rowcount
 
     def get_prices_in_window(self, symbol: str, hours: float) -> list[float]:
         cutoff = int((now() - timedelta(hours=hours)).timestamp())
