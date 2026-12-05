@@ -14,6 +14,17 @@ _RATE_CACHE_DURATION = 300  # 内存缓存 5 分钟
 _FAILURE_CACHE_DURATION = 60  # 全源失败：60s 内直接用旧缓存兜底，不再逐源重打
 _MAX_FAILURES_BEFORE_SWITCH = 2  # 连续失败 2 次切换
 
+#: 数据新鲜度阈值（秒）—— **按源自身的更新频率**设定，不能一刀切。
+#:
+#: 日频参考价一天才更新一次，用 600 秒去卡它等于对正常状态永久误报：
+#: 改造前日志里那条「汇率数据延迟过大 delay_seconds=26730」（7.4 小时）
+#: 就是这么来的 —— 它把真正的问题（某源返回了 3 天前的数据）淹没了。
+#: 日频源给 26 小时：留一天余量，超过才说明「今天这份没更新」。
+_FRESHNESS_WARN = {"daily": 26 * 3600, "market_daily": 26 * 3600}
+_FRESHNESS_WARN_DEFAULT = 600
+_FRESHNESS_DEBUG = {"daily": 12 * 3600, "market_daily": 12 * 3600}
+_FRESHNESS_DEBUG_DEFAULT = 120
+
 
 class ExchangeRateProviderManager:
     """汇率数据源管理器 — 优先级链 + 失败切换 + 内存缓存 + 失败负缓存"""
@@ -132,13 +143,17 @@ class ExchangeRateProviderManager:
             # 导致「数据延迟过大」告警永远误报/漏报
             updated = updated.astimezone(CHINA_TZ)
         delay_seconds = (now() - updated).total_seconds()
-        if delay_seconds > 600:
+        warn_at = _FRESHNESS_WARN.get(result.source, _FRESHNESS_WARN_DEFAULT)
+        debug_at = _FRESHNESS_DEBUG.get(result.source, _FRESHNESS_DEBUG_DEFAULT)
+        if delay_seconds > warn_at:
             logger.warning(
-                f"汇率数据延迟过大 delay_seconds={delay_seconds:.0f} provider={result.provider}"
+                f"汇率数据超出该源更新周期 delay_seconds={delay_seconds:.0f} "
+                f"source={result.source} provider={result.provider}"
             )
-        elif delay_seconds > 120:
+        elif delay_seconds > debug_at:
             logger.debug(
-                f"汇率数据略有延迟 delay_seconds={delay_seconds:.0f} provider={result.provider}"
+                f"汇率数据略有延迟 delay_seconds={delay_seconds:.0f} "
+                f"source={result.source} provider={result.provider}"
             )
 
 

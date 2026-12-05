@@ -21,10 +21,16 @@ from datetime import datetime
 from mapper.market_mapper import MarketMapper, encode_missing
 from mapper.price_mapper import PriceMapper
 from models.market import MarketTick
+from providers.fx import SOURCE_SINA_SPOT
 from service.price_service import PriceService
-from utils.currency_utils import convert_london_gold_to_cny
+from utils.currency_utils import (
+    FX_SYMBOL,
+    convert_london_gold_to_cny,
+    get_fx_snapshot,
+    save_fx_history,
+)
 from utils.logger import get_logger
-from utils.time_utils import now
+from utils.time_utils import CHINA_TZ, now
 
 logger = get_logger("MarketContextService")
 
@@ -42,6 +48,9 @@ CONTEXT_SYMBOLS: tuple[str, ...] = (
     "znb_VIX",    # 恐慌指数
     "hf_CL",      # 原油 → 油金比
     "hf_HG",      # 美铜 → 铜金比
+    # 汇率与金价同批取回，内外溢价才是「同一时刻」的比值。
+    # 改造前溢价用的是日频参考价（滞后 1–7 小时），误差能吃掉一半信号。
+    FX_SYMBOL,
 )
 
 #: 比价快照保留天数（288 条/天，一年不到 11 万行）
@@ -68,6 +77,11 @@ class MarketContext:
     shfe_volume: float | None = None
     td_volume: float | None = None
     shfe_td_spread: float | None = None
+    #: 本次折算实际使用的汇率与它的来源/时点 —— 溢价率能否复现全靠这几个字段
+    fx_rate: float | None = None
+    fx_as_of: str | None = None
+    fx_source: str | None = None
+    fx_age_seconds: float | None = None
     missing: list[str] = field(default_factory=list)
 
     def as_row(self) -> tuple:
@@ -89,6 +103,10 @@ class MarketContext:
             self.shfe_volume,
             self.td_volume,
             self.shfe_td_spread,
+            self.fx_rate,
+            self.fx_as_of,
+            self.fx_source,
+            self.fx_age_seconds,
             encode_missing(self.missing),
         )
 
@@ -123,18 +141,48 @@ def compute_context(prices: dict[str, dict | None]) -> MarketContext:
     ctx.dxy = price("DINIW")
     ctx.vix = price("znb_VIX")
 
+    # ---- 汇率：优先用本批同一次请求带回的即期，溢价率才可能是「同一时刻」的比值 ----
+    fx_quote = prices.get(FX_SYMBOL) or {}
+    ctx.fx_rate = _as_float(fx_quote.get("price"))
+    if ctx.fx_rate:
+        ctx.fx_source = SOURCE_SINA_SPOT
+        date_text = fx_quote.get("date") or ""
+        time_text = fx_quote.get("time") or ""
+        ctx.fx_as_of = f"{date_text} {time_text}".strip() or None
+        ctx.fx_age_seconds = _age_seconds(ctx.fx_as_of)
+
     # ---- 伦敦金人民币折算：内外价差的唯一可比口径 ----
     if ctx.london_usd:
-        converted = (prices.get("hf_XAU") or {}).get("converted_cny_price")
         try:
-            ctx.london_cny = float(converted) if converted else convert_london_gold_to_cny(
-                ctx.london_usd, None
-            )
+            if ctx.fx_rate:
+                # 本批汇率：与金价同一时刻、同一来源
+                ctx.london_cny = convert_london_gold_to_cny(ctx.london_usd, ctx.fx_rate)
+            else:
+                # 兜底：用 PriceService 已折算的值，再退到快照
+                converted = (prices.get("hf_XAU") or {}).get("converted_cny_price")
+                ctx.london_cny = (
+                    float(converted)
+                    if converted
+                    else convert_london_gold_to_cny(ctx.london_usd, None)
+                )
+                snapshot = get_fx_snapshot()
+                if snapshot is not None:
+                    ctx.fx_rate = snapshot.rate
+                    ctx.fx_source = snapshot.source
+                    ctx.fx_age_seconds = snapshot.age_seconds
+                    ctx.fx_as_of = (
+                        snapshot.as_of.isoformat(timespec="seconds")
+                        if snapshot.as_of
+                        else None
+                    )
         except RuntimeError as exc:
             logger.warning(f"伦敦金折算失败，内外价差不可用：{exc}")
             ctx.london_cny = None
     else:
         ctx.missing.append("london_usd")
+
+    if ctx.fx_rate is None:
+        ctx.missing.append("fx_rate")
 
     # ---- 金银比：同为 USD/oz，可直接相除 ----
     if ctx.london_usd and ctx.silver_usd and ctx.silver_usd > 0:
@@ -209,6 +257,9 @@ class MarketContextService:
         except Exception as exc:  # noqa: BLE001
             logger.warning(f"比价品种快照落库失败：{exc}")
 
+        # 汇率历史落库（前端汇率页与图表读它），频率 5 分钟，与改造前一致
+        save_fx_history()
+
         ctx = compute_context(prices)
         if not ctx.has_any:
             logger.warning(
@@ -228,6 +279,19 @@ class MarketContextService:
 
     def prune(self, keep_days: int = CONTEXT_RETENTION_DAYS) -> int:
         return self.market_mapper.prune_context(keep_days)
+
+
+def _age_seconds(text: str | None) -> float | None:
+    """「YYYY-MM-DD HH:MM:SS」→ 距今秒数；解析不了就返回 None（不猜）"""
+    if not text:
+        return None
+    for pattern in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+        try:
+            moment = datetime.strptime(text, pattern).replace(tzinfo=CHINA_TZ)
+            return max((now() - moment).total_seconds(), 0.0)
+        except ValueError:
+            continue
+    return None
 
 
 def _as_float(value) -> float | None:

@@ -11,6 +11,7 @@
 """
 
 import json
+import sqlite3
 
 from config import MARKET_DB_FILE
 from mapper.base import SQLiteMapper
@@ -39,8 +40,21 @@ MARKET_CONTEXT_DDL = """CREATE TABLE IF NOT EXISTS market_context (
     shfe_volume        REAL,
     td_volume          REAL,
     shfe_td_spread     REAL,
+    fx_rate            REAL,
+    fx_as_of           TEXT,
+    fx_source          TEXT,
+    fx_age_seconds     REAL,
     missing            TEXT
 )"""
+
+#: 老库补列（生产已有数据，不能重建表）。
+#: 全部可空：历史行本来就没记过汇率，补成 NULL 是如实表达「当时没记」。
+_CONTEXT_MIGRATIONS: tuple[tuple[str, str], ...] = (
+    ("fx_rate", "REAL"),
+    ("fx_as_of", "TEXT"),
+    ("fx_source", "TEXT"),
+    ("fx_age_seconds", "REAL"),
+)
 
 #: 列顺序与 `MarketContext.as_row()` 必须一致
 _COLUMNS = (
@@ -61,6 +75,10 @@ _COLUMNS = (
     "shfe_volume",
     "td_volume",
     "shfe_td_spread",
+    "fx_rate",
+    "fx_as_of",
+    "fx_source",
+    "fx_age_seconds",
     "missing",
 )
 
@@ -105,7 +123,21 @@ class MarketMapper(SQLiteMapper):
     def init_table(self) -> None:
         with self._session() as conn:
             conn.execute(MARKET_CONTEXT_DDL)
+            self._migrate_context_columns(conn)
             conn.execute(MARKET_DAILY_DDL)
+
+    @staticmethod
+    def _migrate_context_columns(conn) -> None:
+        """给已存在的 market_context 补 fx_* 列（幂等）"""
+        existing = {row[1] for row in conn.execute("PRAGMA table_info(market_context)")}
+        for name, ddl in _CONTEXT_MIGRATIONS:
+            if name not in existing:
+                try:
+                    conn.execute(
+                        f"ALTER TABLE market_context ADD COLUMN {name} {ddl}"
+                    )
+                except sqlite3.OperationalError as exc:
+                    logger.warning(f"迁移 market_context.{name} 失败：{exc}")
 
     # ==================== 宏观/日级序列（market_daily） ====================
 

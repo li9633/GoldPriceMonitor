@@ -35,7 +35,12 @@ LIVE_PRICES = {
     "znb_VIX": {"price": 18.37},
     "hf_CL": {"price": 87.068},
     "hf_HG": {"price": 570.692},
+    # 汇率与金价同批取回：溢价率必须用它算，而不是用日频参考价
+    "fx_susdcny": {"price": 6.6702, "time": "15:14:01", "date": "2026-12-05"},
 }
+
+#: 折算公式的另一半（盎司→克）在 settings 里，测试里按默认值算
+OZ = 31.1035
 
 
 class FakeResponse:
@@ -54,8 +59,15 @@ def test_compute_context_full_payload() -> None:
 
     assert ctx.gold_silver_ratio == pytest.approx(3671.88 / 45.86, rel=1e-6)
     assert ctx.gold_silver_ratio == pytest.approx(80.07, abs=0.01)
-    assert ctx.premium_cny == pytest.approx(787.00 - 786.322, abs=1e-6)
-    assert ctx.premium_pct == pytest.approx(0.0862, abs=1e-3), "内外溢价率（%）"
+    # 折算必须用本批带回的汇率 6.6702，而不是 hf_XAU 自带的旧折算值
+    expected_london_cny = round(3671.88 * 6.6702 / OZ, 2)
+    assert ctx.fx_rate == pytest.approx(6.6702)
+    assert ctx.fx_source == "sina_spot"
+    assert ctx.london_cny == pytest.approx(expected_london_cny)
+    assert ctx.premium_cny == pytest.approx(787.00 - expected_london_cny, abs=1e-4)
+    assert ctx.premium_pct == pytest.approx(
+        (787.00 - expected_london_cny) / expected_london_cny * 100, abs=1e-4
+    )
     assert ctx.basis_usd == pytest.approx(3697.38 - 3671.88, abs=1e-6)
     assert ctx.shfe_td_spread == pytest.approx(787.50 - 787.00, abs=1e-6)
     assert ctx.shfe_oi == 164311
@@ -75,7 +87,7 @@ def test_compute_context_marks_missing_instead_of_zero() -> None:
     prices = {k: v for k, v in LIVE_PRICES.items() if k != "hf_XAG"}
     ctx = compute_context(prices)
     assert ctx.gold_silver_ratio is None
-    assert "gold_silver_ratio" in ctx.missing
+    assert ctx.missing == ["gold_silver_ratio"], "汇率在批次里，不该被记为缺项"
     # 其他指标不受牵连
     assert ctx.premium_pct is not None
 

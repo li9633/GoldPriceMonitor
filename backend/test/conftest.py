@@ -44,3 +44,17 @@ config.MARKET_DB_FILE = os.path.join(_STATE, "market.db")
 def tmp_db(tmp_path) -> str:
     """返回一个临时 SQLite 数据库文件路径。"""
     return str(tmp_path / "test.db")
+
+
+@pytest.fixture(autouse=True)
+def _reset_fx_snapshot():
+    """每个用例前后清空汇率快照。
+
+    快照是进程级单例（这正是它的设计目的），但跨用例残留会让
+    「没有快照时应该走兜底」这类断言莫名其妙地通过或失败。
+    """
+    from providers.fx import get_fx_store
+
+    get_fx_store().clear()
+    yield
+    get_fx_store().clear()

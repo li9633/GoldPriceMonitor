@@ -7,7 +7,11 @@
 
 from providers.price import PriceProviderManager, PriceQuote, get_price_manager
 from service.system_settings_service import SystemSettingsService
-from utils.currency_utils import convert_london_gold_to_cny
+from utils.currency_utils import (
+    FX_SYMBOL,
+    absorb_fx_quote,
+    convert_london_gold_to_cny,
+)
 from utils.logger import get_logger
 
 logger = get_logger("PriceService")
@@ -35,8 +39,13 @@ class PriceService:
 
         改造前是逐品种调用，2 个品种就是 2 次连接、10 个品种就是 10 次 ——
         而新浪系接口本身就支持逗号分隔的批量查询。
+
+        若本批包含汇率品种（`fx_susdcny`），先把它写进汇率快照，再做折算 ——
+        这样同一批里「金价」与「折算用的汇率」来自同一时刻，不会出现
+        「分子用 A 时刻、分母用 B 时刻」的溢价率。
         """
         quotes = self.provider_manager.fetch_many(symbols)
+        absorb_fx_quote(quotes.get(FX_SYMBOL))
         results: dict[str, dict | None] = {}
         for symbol in symbols:
             quote = quotes.get(symbol)

@@ -22,6 +22,7 @@ from service.triggers import (
     TriggerRegistry,
     VolatilityTrigger,
 )
+from utils.currency_utils import FX_SYMBOL
 from utils.due_timer import DueTimer
 from utils.logger import cleanup_old_logs, get_logger
 from utils.market_session import SendPolicy
@@ -113,6 +114,12 @@ class MonitorService:
         self.monitor_symbols = monitor_config.get(
             "monitor_symbols", ["gds_AUTD", "hf_XAU"]
         )
+        # 巡检顺带取汇率：与金价同一次批量请求，零额外开销，
+        # 且保证「折算用的汇率」与「金价」是同一时刻的数
+        self.fetch_symbols = [
+            *self.monitor_symbols,
+            *([FX_SYMBOL] if FX_SYMBOL not in self.monitor_symbols else []),
+        ]
         self.check_interval = monitor_config.get("check_interval", 10)
 
         ai_config = self.settings.get_ai_config()
@@ -179,7 +186,7 @@ class MonitorService:
         self._refresh_context_if_due()
         self._refresh_macro_if_due()
 
-        prices_data = self.price_service.fetch_all_gold_prices(self.monitor_symbols)
+        prices_data = self.price_service.fetch_all_gold_prices(self.fetch_symbols)
 
         main_symbol_data = prices_data.get(self.main_symbol)
         if not main_symbol_data:
@@ -237,10 +244,12 @@ class MonitorService:
         london_data = prices_data.get("hf_XAU")
         if london_data:
             items.append(("hf_XAU", london_data["price"]))
+        # 汇率不进快照表：它每 5 分钟落一次 exchange_rate_history 就够了，
+        # 10 秒一条会让 market_ticks 白涨 8,640 行/天，而汇率在 10 秒尺度上几乎不动。
         ticks = [
             MarketTick.from_mapping(symbol, data)
             for symbol, data in prices_data.items()
-            if data and data.get("price")
+            if data and data.get("price") and symbol != FX_SYMBOL
         ]
         self.price_mapper.save_prices(items, ticks=ticks)
 

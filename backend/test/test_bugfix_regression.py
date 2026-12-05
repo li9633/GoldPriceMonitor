@@ -153,6 +153,8 @@ def make_wired_monitor(triggers: list[Trigger]) -> MonitorService:
     monitor.trigger_registry = TriggerRegistry(triggers)
     monitor.main_symbol = "gds_AUTD"
     monitor.monitor_symbols = ["gds_AUTD"]
+    # 巡检会额外带一个汇率品种（P1 汇率统一改造），替身里直接沿用监控品种
+    monitor.fetch_symbols = ["gds_AUTD"]
     monitor.check_interval = 10
     monitor.ai_check_interval_minutes = 5
     monitor.check_count = 0
